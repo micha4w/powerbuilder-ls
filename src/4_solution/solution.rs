@@ -673,7 +673,7 @@ impl<'sol> Solution {
             path.rsplit_once("."),
             Some((
                 _,
-                "sru" | "srd" | "srm" | "srw" | "srs" | "srf" | "sra" | "srp" | "srj" | "srq"
+                "sru" | "srm" | "srw" | "srs" | "srf" | "sra" | "srp" | "srj" | "srq"
             ))
         )
     }
