@@ -112,7 +112,7 @@ impl Project {
             .find(|node| node.has_tag_name("Libraries"))
         else {
             return Err(range_err(
-                "XML Format Invalid (<Libraries> not found)".to_string(),
+                ".pbproj Format Invalid (<Libraries> not found)".to_string(),
                 xml_range(&doc, file_id, doc.root_element().range()),
             ));
         };
@@ -132,7 +132,7 @@ impl Project {
 
             let Some(lib_path) = lib.attribute("Path") else {
                 return Err(range_err(
-                    "XML Format Invalid (Path attribute missing)".to_string(),
+                    ".pbproj Format Invalid (Path attribute missing)".to_string(),
                     xml_range(&doc, file_id, lib.range()),
                 ));
             };
@@ -146,7 +146,7 @@ impl Project {
 
         let Some(entry_lib) = libs.attribute("AppEntry") else {
             return Err(range_err(
-                "XML Format Invalid ('AppEntry' attribute missing)".to_string(),
+                ".pbproj Format Invalid ('AppEntry' attribute missing)".to_string(),
                 xml_range(&doc, file_id, libs.range()),
             ));
         };
@@ -158,13 +158,13 @@ impl Project {
             .find(|node| node.has_tag_name("Application"))
         else {
             return Err(range_err(
-                "XML Format Invalid (<Application> not found)".to_string(),
+                ".pbproj Format Invalid (<Application> not found)".to_string(),
                 xml_range(&doc, file_id, doc.root_element().range()),
             ));
         };
         let Some(app_name) = application.attribute("Name") else {
             return Err(range_err(
-                "XML Format Invalid ('Name' attribute missing)".to_string(),
+                ".pbproj Format Invalid ('Name' attribute missing)".to_string(),
                 xml_range(&doc, file_id, application.range()),
             ));
         };
@@ -278,14 +278,14 @@ impl<'sol> Solution {
                 .find(|node| node.has_tag_name("Projects"))
             else {
                 return SolutionType::FailedPbSln(new_err_map(range_err(
-                    "XML Format Invalid (<Projects> not found)".to_string(),
+                    ".pbsln Format Invalid (<Projects> not found)".to_string(),
                     xml_range(&doc, file_id, doc.root_element().range()),
                 )));
             };
 
             let Some(default_path) = projs.attribute("Default") else {
                 return SolutionType::FailedPbSln(new_err_map(range_err(
-                    "XML Format Invalid ('Default' attribute missing)".to_string(),
+                    ".pbsln Format Invalid ('Default' attribute missing)".to_string(),
                     xml_range(&doc, file_id, projs.range()),
                 )));
             };
@@ -316,7 +316,7 @@ impl<'sol> Solution {
 
                 let Some(proj_path) = proj.attribute("Path") else {
                     return SolutionType::FailedPbSln(new_err_map(range_err(
-                        "XML Format Invalid ('Path' attribute missing)".to_string(),
+                        ".pbsln Format Invalid ('Path' attribute missing)".to_string(),
                         xml_range(&doc, file_id, proj.range()),
                     )));
                 };
@@ -350,7 +350,7 @@ impl<'sol> Solution {
             let Some(default) = default_arc else {
                 return SolutionType::FailedPbSln(new_err_map(range_err(
                     format!(
-                        "XML Format Invalid (No Project with Path = {})",
+                        ".pbsln Format Invalid (No Project with Path = {})",
                         default_path
                     ),
                     xml_range(&doc, file_id, projs.range()),
@@ -411,7 +411,6 @@ impl<'sol> Solution {
 
         let mut errs = Vec::new();
 
-        // TODO(proj): also reread pbsln and pbproj files
         match &mut new.solution_type {
             SolutionType::PbSln {
                 projects, default, ..
@@ -424,24 +423,18 @@ impl<'sol> Solution {
                         for file in std::fs::read_dir(lib.path())? {
                             let file_name = file?.file_name();
                             let name = file_name.to_string_lossy();
-                            let is_pb = vec![
-                                ".sru", ".srm", ".srw", ".srs", ".srf", ".sra", ".srp", ".srj",
-                                ".srq",
-                            ]
-                            .iter()
-                            .any(|ext| name.ends_with(ext));
-
-                            if is_pb {
-                                let file_id = lib.join(&name);
-
-                                Self::reload_file(
-                                    file_id.clone(),
-                                    &mut pending_changes,
-                                    &mut old.files,
-                                    &mut new.files,
-                                )?;
-                                lib_files.push(file_id);
+                            if !Self::is_path_source_file(&name) {
+                                continue;
                             }
+
+                            let file_id = lib.join(&name);
+                            Self::reload_file(
+                                file_id.clone(),
+                                &mut pending_changes,
+                                &mut old.files,
+                                &mut new.files,
+                            )?;
+                            lib_files.push(file_id);
                         }
                         Ok(())
                     }();
@@ -453,6 +446,10 @@ impl<'sol> Solution {
             }
             SolutionType::OneOff(file_ids) => {
                 for file_id in file_ids {
+                    if !Self::is_path_source_file(file_id.uri().path()) {
+                        continue;
+                    }
+
                     let res = Self::reload_file(
                         file_id.clone(),
                         &mut pending_changes,
@@ -665,5 +662,19 @@ impl<'sol> Solution {
                 }
             }
         }
+    }
+
+    pub fn is_path_source_file(path: &str) -> bool {
+        matches!(
+            path.rsplit_once("."),
+            Some((
+                _,
+                "sru" | "srd" | "srm" | "srw" | "srs" | "srf" | "sra" | "srp" | "srj" | "srq"
+            ))
+        )
+    }
+
+    pub fn is_path_project_file(path: &str) -> bool {
+        matches!(path.rsplit_once("."), Some((_, "pbsln" | "pbproj")))
     }
 }

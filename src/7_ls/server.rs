@@ -4,7 +4,7 @@ use super::ls::{PowerBuilderLS, PowerBuilderLSInner, SolutionCell};
 
 use crate::{
     ls::ls::{lock_inner_if_initialized, OpenedFile},
-    solution::{self},
+    solution::{self, Solution},
     types::*,
 };
 use tokio::{sync::oneshot, time::timeout};
@@ -50,7 +50,7 @@ impl LanguageServer for PowerBuilderLS {
         #[cfg(feature = "diagnostics")]
         self.diagnostics_capabilities(&mut capabilities);
 
-        let sol = solution::Solution::new(params.root_uri.and_then(FilePath::new));
+        let sol = Solution::new(params.root_uri.and_then(FilePath::new));
 
         let mut lock = self.m.write().await;
         *lock = Some(PowerBuilderLSInner {
@@ -197,7 +197,7 @@ impl LanguageServer for PowerBuilderLS {
         };
         lock_inner_if_initialized!(self, inner);
 
-        if let Some((_, "pbproj" | "pbsln")) = file_id.uri().path().rsplit_once(".") {
+        if Solution::is_path_project_file(file_id.uri().path()) {
             inner.solution_changed = true;
         }
 

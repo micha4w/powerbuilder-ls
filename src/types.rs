@@ -131,7 +131,8 @@ impl FilePath {
         if !base_path.ends_with('/') {
             base_path.push('/');
         }
-        base_path.push_str(add_path);
+        // set_path keeps existing percent escapes, so a literal % has to be escaped by hand
+        base_path.push_str(&add_path.replace('%', "%25"));
         uri.set_path(&base_path);
         FilePath { uri, path }
     }

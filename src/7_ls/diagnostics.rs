@@ -26,7 +26,7 @@ impl PowerBuilderLS {
                 .collect::<HashMap<_, _>>();
 
             for (file_id, _) in &inner.opened_files {
-                if !sol.files.contains_key(file_id) {
+                if diagnostics.contains_key(&file_id.uri()) {
                     continue;
                 }
 
@@ -92,7 +92,7 @@ impl PowerBuilderLSInner {
                 } = &sol.solution_type
                 {
                     if solution == file_id || projects.contains_key(file_id) {
-                        return Ok(None);
+                        return Ok(Some(vec![]));
                     }
                 }
 
