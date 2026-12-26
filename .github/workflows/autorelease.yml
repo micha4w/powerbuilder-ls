@@ -77,7 +77,7 @@ jobs:
         run: rustup target add ${{ matrix.target.rust }}
 
       - name: Build
-        run: cargo zigbuild --target ${{ matrix.target.rust }} --release
+        run: POWERBUILDER_LS_VERSION="${GITHUB_REF_NAME#v}" cargo zigbuild --target ${{ matrix.target.rust }} --release
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
 

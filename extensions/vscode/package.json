@@ -32,10 +32,7 @@
           ".sra",
           ".srp",
           ".srj",
-          ".srq",
-
-          ".pbproj",
-          ".pbsln"
+          ".srq"
         ],
         "configuration": "./lang/language-configuration.json",
         "icon": {
@@ -67,6 +64,11 @@
         "title": "Restart Language Server",
         "category": "PowerBuilder",
         "enablement": "powerbuilder.lsFound"
+      },
+      {
+        "command": "powerbuilder.setupLs",
+        "title": "Setup Language Server",
+        "category": "PowerBuilder"
       }
     ],
     "configuration": {
