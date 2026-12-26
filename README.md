@@ -32,8 +32,8 @@ Here are PowerBuilder features that are not supported yet or other general impro
 - proj: Things related to loading files and PowerBuilder Solutions (.pbsln and .pbproj xml)
 - globals: Correctly handle global variables/functions
 - forward: Correctly handle definitions inside forward blocks
-- events: Event parameters need to be handled in a weird way
 - errors: Show errors to user
+- events: do not handle throws correctly yet
 
 Less Important TODOs (rare syntax features):
 - arrays: Handle multi dimensional arrays, support `li_arr[] = { 1, 2, 3 }`
