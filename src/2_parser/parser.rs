@@ -18,16 +18,16 @@ where
 impl<I: Iterator<Item = char>> Parser<I> {
     pub fn new(iter: I, file_id: FileID) -> Self {
         Parser {
-            tokens: TokenIter::new(Tokenizer::new(iter, file_id)),
+            tokens: TokenIter::new(Tokenizer::new(iter, file_id.clone()), file_id),
             syntax_errors: Vec::new(),
         }
     }
 
     pub fn new_file(iter: I, file_id: FileID) -> Self {
-        let mut tokenizer = Tokenizer::new(iter, file_id);
+        let mut tokenizer = Tokenizer::new(iter, file_id.clone());
         tokenizer.skip_headers();
         Parser {
-            tokens: TokenIter::new(tokenizer),
+            tokens: TokenIter::new(tokenizer, file_id),
             syntax_errors: Vec::new(),
         }
     }
@@ -36,12 +36,11 @@ impl<I: Iterator<Item = char>> Parser<I> {
         self.tokens.underlying().file_id.clone()
     }
 
-    pub(super) fn consume_line(&mut self) -> EOFOr<()> {
-        loop {
-            if self.tokens.next()?.token_type == TokenType::NEWLINE {
-                break Some(());
-            }
-        }
+    pub(super) fn consume_line(&mut self) {
+        while !matches!(
+            self.tokens.next().token_type,
+            TokenType::NEWLINE | TokenType::EOF
+        ) {}
     }
 
     pub(super) fn hint(&mut self, error: &String, range: Range) {
@@ -62,42 +61,55 @@ impl<I: Iterator<Item = char>> Parser<I> {
         // panic!("[Parser] {} {:?}\n", error, range);
     }
 
+    pub(super) fn ok<T>(val: T) -> ParseResult<T> {
+        Ok((val, None))
+    }
+
+    pub(super) fn split<T, E>(err: Result<T, E>) -> (Option<T>, Option<E>) {
+        match err {
+            Ok(val) => (Some(val), None),
+            Err(err) => (None, Some(err)),
+        }
+    }
+
     pub(super) fn fatal<T>(
         &mut self,
         error: &String,
         range: Range,
         consume_line: bool,
-    ) -> EOFOr<Result<T, ParseError>> {
+    ) -> Result<T, ParseError> {
         self.error(error, range);
         if consume_line {
-            self.consume_line()?;
+            self.consume_line();
         }
-        Some(Err(ParseError::UnexpectedToken))
+        Err(ParseError::UnexpectedToken)
     }
 
-    pub(super) fn fatal_res<T>(
-        &mut self,
-        error: &String,
-        range: Range,
-        consume_line: bool,
-        value: Option<T>,
-    ) -> EOFOrParserResult<T> {
-        self.fatal::<T>(error, range, consume_line)?.ok();
-        Some(Err((ParseError::UnexpectedToken, value)))
-    }
+    // pub(super) fn fatal_res<T>(
+    //     &mut self,
+    //     error: &String,
+    //     range: Range,
+    //     consume_line: bool,
+    //     value: Option<T>,
+    // ) -> ParseResult<T> {
+    //     self.fatal::<T>(error, range, consume_line);
+    //     Err((ParseError::UnexpectedToken, value))
+    // }
 
-    pub(super) fn optional(&mut self, token_type: TokenType) -> EOFOr<Option<Token>> {
-        if self.tokens.peek()?.token_type == token_type {
-            Some(Some(self.tokens.next()?))
+    pub(super) fn optional(&mut self, token_type: TokenType) -> Option<Token> {
+        assert!(token_type != TokenType::NEWLINE);
+
+        if self.tokens.peek().token_type == token_type {
+            Some(self.tokens.next())
         } else {
-            Some(None)
+            None
         }
     }
 
-    pub(super) fn expect(&mut self, token_type: TokenType) -> EOFOr<Result<Token, ParseError>> {
-        let token = self.tokens.next()?;
+    pub(super) fn expect(&mut self, token_type: TokenType) -> Result<Token, ParseError> {
+        let token = self.tokens.next();
         if token.token_type == token_type {
-            Some(Ok(token))
+            Ok(token)
         } else {
             self.fatal(
                 &format!("Expected {:?}", token_type),
@@ -107,47 +119,33 @@ impl<I: Iterator<Item = char>> Parser<I> {
         }
     }
 
-    pub(super) fn optional_newline(&mut self) -> EOFOr<Option<Token>> {
-        if self.tokens.peek()?.token_type == TokenType::NEWLINE {
-            Some(Some(self.tokens.next()?))
+    pub(super) fn optional_newline(&mut self) -> Option<Token> {
+        if matches!(
+            self.tokens.peek().token_type,
+            TokenType::NEWLINE | TokenType::EOF
+        ) {
+            Some(self.tokens.next())
         } else {
-            Some(None)
+            None
         }
     }
 
-    pub(super) fn expect_newline(&mut self) -> EOFOr<Result<Token, ParseError>> {
+    pub(super) fn expect_newline(&mut self) -> Result<Token, ParseError> {
         assert!(!self.tokens.ignore_literal_newlines);
 
-        let token = self.tokens.next()?;
-        // let Some(token) = self.tokens.next() else {
-        //     return Some(Ok(Token {
-        //         token_type: TokenType::NEWLINE,
-        //         content: "".into(),
-        //         range: Range::new_point(
-        //             self.tokens
-        //                 .prev()
-        //                 .expect("no newlines at start of file")
-        //                 .range
-        //                 .end,
-        //             self.uri(),
-        //         ),
-        //         error: None,
-        //     }));
-        // };
+        if let Some(lf) = self.optional_newline() {
+            while self.tokens.peek().token_type == TokenType::NEWLINE {
+                self.tokens.next();
+            }
 
-        if token.token_type == TokenType::NEWLINE {
-            while self.optional_newline().is_some_and(|t| t.is_some()) {}
-            Some(Ok(token))
+            Ok(lf)
         } else {
-            self.fatal(
-                &format!("Expected NEWLINE"),
-                token.range,
-                token.token_type != TokenType::NEWLINE,
-            )
+            let token = self.tokens.next();
+            self.fatal(&format!("Expected NEWLINE"), token.range, true)
         }
     }
 
-    pub(super) fn previous_comments(&self) -> EOFOr<Option<String>> {
+    pub(super) fn previous_comments(&self) -> Option<String> {
         let mut help = None;
         for comment in self.tokens.comments() {
             if comment.content.starts_with("/*") {
@@ -209,58 +207,49 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         }
 
-        Some(help)
+        help
     }
 
-    pub(super) fn id_or_invalid(
-        &mut self,
-        err: &Option<ParseError>,
-        range: Option<&mut Range>,
-    ) -> EOFOr<Token> {
-        if err.is_none() {
-            match self.optional(TokenType::ID)? {
-                Some(token) => {
-                    if let Some(range) = range {
-                        range.end = token.range.end;
-                    }
-                    return Some(token);
-                }
-                None => {
-                    let token = self.tokens.peek()?;
-                    self.error(&"Expected an ID".into(), token.range.clone());
-                }
-            }
+    pub(super) fn range_from(&self, start: Position) -> Range {
+        let end = self.tokens.prev().map_or(start, |token| token.range.end);
+        Range::new(start, end.max(start), self.file_id())
+    }
+
+    pub(super) fn inbetween_range(&mut self) -> Range {
+        self.tokens
+            .peek()
+            .range
+            .expanded(&self.tokens.prev().map_or_default(|token| token.range.end))
+    }
+
+    // TODO(parser): add expected_next_token? (so we only create a fake identifier if there is actualy a gap)
+    pub(super) fn id_or_invalid(&mut self) -> Token {
+        if let Some(token) = self.optional(TokenType::ID) {
+            return token;
         }
 
-        Some(Token {
-            range: self.tokens.peek()?.range.expanded(
-                self.tokens
-                    .prev()
-                    .map_or(&Position::default(), |token| &token.range.end),
-            ),
+        let range = self.tokens.peek().range;
+        self.error(&"Expected an ID".into(), range);
+
+        Token {
+            range: self.inbetween_range(),
             token_type: TokenType::INVALID,
             content: String::new(),
             error: None,
-        })
+        }
     }
 
     pub fn parse_tokens(&mut self) -> Vec<TopLevel> {
         let mut top_levels = Vec::new();
-        loop {
-            match self.parse_top_level() {
-                None => break,
-                Some(Some(top_level)) => {
-                    // println!("{:?}", top_level);
-                    top_levels.push(top_level);
+        while self.tokens.peek().token_type != TokenType::EOF {
+            if let Some(top_level) = self.parse_top_level() {
+                // println!("{:?}", top_level);
+                top_levels.push(top_level);
 
-                    // for error in &self.syntax_errors {
-                    //     println!("{} - {}", error.range, error.message)
-                    // }
-                    // self.syntax_errors = Vec::new();
-                }
-                Some(None) => {
-                    // println!("Unexpected Token");
-                }
+                // for error in &self.syntax_errors {
+                //     println!("{} - {}", error.range, error.message)
+                // }
+                // self.syntax_errors = Vec::new();
             }
         }
 

@@ -1,107 +1,87 @@
 use super::*;
-use crate::{
-    tokenizer::{self, Token, TokenType},
-    types::*,
-};
+use crate::tokenizer::{self, Token, TokenType};
 
 impl<I: Iterator<Item = char>> Parser<I> {
-    pub fn parse_throw(&mut self) -> EOFOr<Option<Statement>> {
-        let throw = self.tokens.next()?;
-        let mut err = None;
-        let expression = ret_opt!(self.parse_expression(false)?, err);
+    pub fn parse_throw(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.next().range.start;
+        let (expression, err) = self.parse_expression(false);
 
-        if err.is_none() {
-            self.expect_newline()?.ok();
-        }
-
-        Some(Some(Statement {
-            range: Range {
-                start: throw.range.start,
-                end: expression.range.end,
-                file_id: self.file_id(),
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::Throw(expression),
             },
-            statement_type: StatementType::Throw(expression),
-        }))
+            err,
+        )
     }
 
-    pub fn parse_return(&mut self) -> EOFOr<Option<Statement>> {
-        let ret = self.tokens.next()?;
-        let value = match self.optional_newline()? {
-            Some(_) => None,
-            None => {
-                let (expression, err) = self.parse_expression(false)?.split();
-                if err.is_none() {
-                    self.expect_newline()?.ok();
-                }
-                expression
+    pub fn parse_return(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.next().range.start;
+        let mut err = None;
+        let value = match self.tokens.peek().token_type {
+            TokenType::NEWLINE | TokenType::EOF => None,
+            _ => {
+                let expression;
+                (expression, err) = self.parse_expression(false);
+                Some(expression)
             }
         };
 
-        Some(Some(Statement {
-            range: Range {
-                start: ret.range.start,
-                end: value.as_ref().map_or(ret.range.end, |val| val.range.end),
-                file_id: self.file_id(),
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::Return(value),
             },
-            statement_type: StatementType::Return(value),
-        }))
+            err,
+        )
     }
 
-    pub fn parse_destroy(&mut self) -> EOFOr<Option<Statement>> {
-        let destroy = self.tokens.next()?;
-        let mut err = None;
-        let expression = ret_opt!(self.parse_expression(false)?, err);
-        if err.is_none() {
-            self.expect_newline()?.ok();
-        }
+    pub fn parse_destroy(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.next().range.start;
+        let (expression, err) = self.parse_expression(false);
 
-        Some(Some(Statement {
-            range: Range {
-                start: destroy.range.start,
-                end: expression.range.end,
-                file_id: self.file_id(),
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::Destroy(expression),
             },
-            statement_type: StatementType::Destroy(expression),
-        }))
+            err,
+        )
     }
 
     pub fn parse_variable_declaration(
         &mut self,
         constant: Option<Token>,
         allow_multiple: bool,
-    ) -> EOFOrParserResult<Vec<Variable>> {
-        let mut data_type = ret_res!(self.parse_type()?);
-        let start = if let Some(token) = &constant {
-            token.range.start
-        } else {
-            data_type.range.start
-        };
+    ) -> ParseResultOk<Vec<Variable>> {
+        let start = constant
+            .as_ref()
+            .map_or(self.tokens.peek().range.start, |token| token.range.start);
+        let mut data_type = self.parse_type();
 
         let mut vars = Vec::new();
-        let mut end;
         let mut err = None;
 
         loop {
-            let name = ret_res!(self.expect(TokenType::ID)?);
-            end = name.range.end;
+            let name = self.id_or_invalid();
 
             if self
-                .optional(TokenType::Symbol(tokenizer::Symbol::LBRACE))?
+                .optional(TokenType::Symbol(tokenizer::Symbol::LBRACE))
                 .is_some()
             {
                 let mut bounds = Vec::new();
                 loop {
-                    match self.tokens.peek()?.token_type {
+                    match self.tokens.peek().token_type {
                         TokenType::Symbol(tokenizer::Symbol::RBRACE) => {
-                            end = self.tokens.next()?.range.end;
+                            self.tokens.next();
                             break;
                         }
                         TokenType::Symbol(tokenizer::Symbol::COMMA) if !bounds.is_empty() => {
-                            end = self.tokens.next()?.range.end;
+                            self.tokens.next();
                         }
                         TokenType::Literal(tokenizer::Literal::NUMBER) if bounds.is_empty() => {}
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             err = self
                                 .fatal::<()>(
                                     &if bounds.is_empty() {
@@ -112,25 +92,31 @@ impl<I: Iterator<Item = char>> Parser<I> {
                                     .into(),
                                     range,
                                     true,
-                                )?
+                                )
                                 .err();
                             break;
                         }
                     }
 
-                    let Ok(first) = self.expect(TokenType::Literal(tokenizer::Literal::NUMBER))?
-                    else {
-                        break;
+                    let first = match self.expect(TokenType::Literal(tokenizer::Literal::NUMBER)) {
+                        Ok(first) => first,
+                        Err(new_err) => {
+                            err = Some(new_err);
+                            break;
+                        }
                     };
                     if self
-                        .optional(TokenType::Keyword(tokenizer::Keyword::TO))?
+                        .optional(TokenType::Keyword(tokenizer::Keyword::TO))
                         .is_some()
                     {
-                        let Ok(second) =
-                            self.expect(TokenType::Literal(tokenizer::Literal::NUMBER))?
-                        else {
-                            break;
-                        };
+                        let second =
+                            match self.expect(TokenType::Literal(tokenizer::Literal::NUMBER)) {
+                                Ok(second) => second,
+                                Err(new_err) => {
+                                    err = Some(new_err);
+                                    break;
+                                }
+                            };
 
                         bounds.push(ArrayBounds {
                             lower: Some(first),
@@ -147,34 +133,27 @@ impl<I: Iterator<Item = char>> Parser<I> {
             // TODO(diagnostics): descriptors are only allowed for instance variables
             let mut descriptors = None;
             if err.is_none() {
-                (descriptors, err) = self.parse_descriptors()?.split();
+                (descriptors, err) = self.parse_descriptors().split();
             }
 
             let expression = if err.is_none()
                 && self
-                    .optional(TokenType::Operator(tokenizer::Operator::EQ))?
+                    .optional(TokenType::Operator(tokenizer::Operator::EQ))
                     .is_some()
             {
                 let expression;
-                (expression, err) = self.parse_expression(false)?.split();
-                if let Some(ex) = &expression {
-                    end = ex.range.end;
-                }
-                expression
+                (expression, err) = self.parse_expression(false);
+                Some(expression)
             } else {
                 None
             };
 
-            let help = self.previous_comments()?;
+            let help = self.previous_comments();
 
             vars.push(Variable {
                 help,
 
-                range: Range {
-                    start,
-                    end,
-                    file_id: self.file_id(),
-                },
+                range: self.range_from(start),
                 data_type: data_type.clone(),
                 access: VariableAccess {
                     name,
@@ -188,26 +167,26 @@ impl<I: Iterator<Item = char>> Parser<I> {
             if !allow_multiple
                 || err.is_some()
                 || self
-                    .optional(TokenType::Symbol(tokenizer::Symbol::COMMA))?
+                    .optional(TokenType::Symbol(tokenizer::Symbol::COMMA))
                     .is_none()
             {
                 break;
             }
         }
 
-        Some(Ok(vars))
+        (vars, err)
     }
 
-    pub fn parse_instance_variable_declaration(&mut self) -> EOFOrParserResult<Statement> {
-        let start = self.tokens.peek()?.range.start;
+    pub fn parse_instance_variable_declaration(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.peek().range.start;
 
-        let base = match self.tokens.peek()?.token_type {
+        let base = match self.tokens.peek().token_type {
             TokenType::AccessType(
                 access_type @ (tokenizer::AccessType::PUBLIC
                 | tokenizer::AccessType::PRIVATE
                 | tokenizer::AccessType::PROTECTED),
             ) => {
-                self.tokens.next()?;
+                self.tokens.next();
                 Some(access_type)
             }
             _ => None,
@@ -219,8 +198,8 @@ impl<I: Iterator<Item = char>> Parser<I> {
         };
 
         loop {
-            if let TokenType::AccessType(access_type) = self.tokens.peek()?.token_type {
-                let token = self.tokens.next()?;
+            if let TokenType::AccessType(access_type) = self.tokens.peek().token_type {
+                let token = self.tokens.next();
                 match access_type {
                     tokenizer::AccessType::PUBLIC
                     | tokenizer::AccessType::PRIVATE
@@ -281,17 +260,11 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         }
 
-        let constant = self.optional(TokenType::Keyword(tokenizer::Keyword::CONSTANT))?;
+        let constant = self.optional(TokenType::Keyword(tokenizer::Keyword::CONSTANT));
 
-        let mut err = None;
-        let vars = ret_res!(self.parse_variable_declaration(constant, true)?, err);
-        let end = vars.last().unwrap().range.end;
+        let (vars, err) = self.parse_variable_declaration(constant, true);
 
-        if err.is_none() {
-            err = self.expect_newline()?.err();
-        }
-
-        Some(ParseResult::new(
+        (
             Statement {
                 statement_type: StatementType::Declaration(
                     vars.into_iter()
@@ -301,324 +274,300 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         })
                         .collect(),
                 ),
-                range: Range {
-                    start,
-                    end,
-                    file_id: self.file_id(),
-                },
+                range: self.range_from(start),
             },
             err,
-        ))
+        )
     }
 
-    pub fn parse_expression_or_assignment(&mut self) -> EOFOr<Option<Statement>> {
-        match self.parse_expression(false)?.split() {
-            // TODO handle this _err (dont read in the newlin 40 lines ↓)
-            (Some(expression), _err) => match (expression, self.tokens.peek()?.token_type) {
-                (
-                    expression @ Expression {
-                        expression_type: ExpressionType::Operation(_, tokenizer::Operator::EQ, _),
-                        ..
-                    },
-                    assigner, // dummy
-                )
-                | (expression, assigner @ TokenType::SpecialAssignment(_)) => {
-                    let (right, mut left) = match expression.expression_type {
-                        ExpressionType::Operation(left, tokenizer::Operator::EQ, right) => {
-                            (*right, *left)
-                        }
-                        _ => {
-                            self.tokens.next()?;
-                            (
-                                match self.parse_expression(false)?.value() {
-                                    Some(right) => right,
-                                    None => {
-                                        return Some(Some(Statement {
-                                            range: expression.range.clone(),
-                                            statement_type: StatementType::Expression(expression),
-                                        }));
-                                    }
-                                },
-                                expression,
-                            )
-                        }
-                    };
-                    // FIXME: how does this handle the case `x = y += 10` or `x = y = 10`
+    pub fn parse_expression_or_assignment(&mut self) -> ParseResult<Statement> {
+        let start = self.tokens.peek().range.start;
+        let (expression, mut err) = self.parse_expression(false);
 
-                    let operator = match assigner {
-                        TokenType::SpecialAssignment(operator) => Some(operator),
-                        _ => None,
-                    };
-
-                    if let Some((err, range)) = left.set_write() {
-                        self.error(&err, range);
-                    }
-                    self.expect(TokenType::NEWLINE)?.ok();
-                    match left.expression_type {
-                        ExpressionType::LValue(lvalue) => Some(Some(Statement {
-                            range: left.range.merged(&right.range),
-                            statement_type: StatementType::Assignment(lvalue, operator, right),
-                        })),
-                        _ => Some(None),
-                    }
-                }
-                (expression, _) => {
-                    self.expect(TokenType::NEWLINE)?.ok();
-                    Some(Some(Statement {
-                        range: expression.range.clone(),
-                        statement_type: StatementType::Expression(expression),
-                    }))
-                }
-            },
-            _ => Some(None),
-        }
-        // | TokenType::SpecialAssignment(_) => match expression.expression_type {
-        //     ExpressionType::LValue(lvalue) => {
-        //         let operator = self.next()?;
-        //         let value = self.parse_expression(false)?;
-        //         self.expect(TokenType::NEWLINE)?;
-
-        //         Ok(Statement {
-        //             range: Range {
-        //                 start: expression.range.start,
-        //                 end: value.range.end,
-        //             },
-        //             statement_type: StatementType::Assignment(lvalue, value),
-        //         })
-        //     }
-        //     _ => {
-        //         return self.fatal(
-        //             &"Trying to assign to a non LValue".into(),
-        //             &expression.range,
-        //             true,
-        //         )
-        //     }
-        // },
-        // }
-    }
-
-    pub fn parse_if_statement(&mut self) -> EOFOr<Option<Statement>> {
-        let if_token = self.tokens.next()?;
-        let mut end;
-        let (condition, err) = match self.parse_expression(false)?.split() {
-            (Some(condition), mut err) => {
-                end = condition.range.end;
-                if err.is_none() {
-                    match self.expect(TokenType::Keyword(tokenizer::Keyword::THEN))? {
-                        Ok(then) => end = then.range.end,
-                        Err(res_err) => err = Some(res_err),
-                    }
-                }
-                (condition, err)
-            }
-            (None, err) => {
-                end = if_token.range.end;
-                (
-                    Expression {
-                        expression_type: ExpressionType::Error,
-                        range: Range::new_point(end, self.file_id()),
-                    },
-                    err,
-                )
-            }
+        let special_assignment = match self.tokens.peek().token_type {
+            TokenType::SpecialAssignment(operator) if err.is_none() => Some(operator),
+            _ => None,
         };
 
-        match (self.tokens.peek()?.token_type, &err) {
-            (TokenType::NEWLINE, _) | (_, Some(_)) => {
-                if err.is_none() {
-                    // Newline
-                    self.tokens.next()?;
-                }
-
-                let mut ifs = IfStatement {
-                    condition,
-                    statements: Vec::new(),
-                    elseif_statements: Vec::new(),
-                    else_statements: Vec::new(),
-                };
-
-                let mut part = tokenizer::Keyword::IF;
-                let mut end;
-                'outer: loop {
-                    loop {
-                        match self.tokens.peek()?.token_type {
-                            TokenType::Keyword(tokenizer::Keyword::END) => {
-                                match self.tokens.peek_nth(1)?.token_type {
-                                    TokenType::Keyword(tokenizer::Keyword::IF) => {
-                                        self.tokens.next()?;
-                                        end = self.tokens.next()?.range.end;
-                                        self.expect(TokenType::NEWLINE)?.ok();
-                                        break 'outer;
-                                    }
-                                    _ => {
-                                        let range = self.tokens.peek()?.range;
-                                        self.fatal::<()>(
-                                            &"Dangling END keyword, did you mean END IF".into(),
-                                            range,
-                                            true,
-                                        )?
-                                        .ok();
-                                    }
-                                }
-                            }
-
-                            TokenType::Keyword(tokenizer::Keyword::ELSE) => {
-                                part = tokenizer::Keyword::ELSE;
-                                self.tokens.next()?;
-                                self.expect(TokenType::NEWLINE)?.ok();
-                                break;
-                            }
-                            TokenType::Keyword(tokenizer::Keyword::ELSEIF) => {
-                                part = tokenizer::Keyword::ELSEIF;
-                                end = self.tokens.next()?.range.end;
-
-                                let condition = match self.parse_expression(false)?.split() {
-                                    (Some(condition), err) => {
-                                        if err.is_none()
-                                            && self
-                                                .expect(TokenType::Keyword(
-                                                    tokenizer::Keyword::THEN,
-                                                ))?
-                                                .is_ok()
-                                        {
-                                            self.expect(TokenType::NEWLINE)?.ok();
-                                        }
-                                        condition
-                                    }
-                                    (None, _) => Expression {
-                                        expression_type: ExpressionType::Error,
-                                        range: Range::new_point(end, self.file_id()),
-                                    },
-                                };
-
-                                ifs.elseif_statements.push((condition, Vec::new()));
-                                break;
-                            }
-                            _ => {
-                                if let Some(statement) = self.parse_statement()? {
-                                    match part {
-                                        tokenizer::Keyword::IF => &mut ifs.statements,
-                                        tokenizer::Keyword::ELSEIF => {
-                                            &mut ifs.elseif_statements.last_mut().unwrap().1
-                                        }
-                                        tokenizer::Keyword::ELSE => &mut ifs.else_statements,
-                                        _ => unreachable!(),
-                                    }
-                                    .push(statement);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Some(Some(Statement {
-                    range: if_token.range.expanded(&end),
-                    statement_type: StatementType::If(ifs),
-                }))
+        let (mut left, operator, right) = match special_assignment {
+            Some(operator) => {
+                self.tokens.next();
+                let right;
+                (right, err) = self.parse_expression(false);
+                (expression, Some(operator), right)
             }
-            _ => {
-                let statement = self.parse_statement()?;
+            None => match expression.expression_type {
+                ExpressionType::Operation(left, tokenizer::Operator::EQ, right) => {
+                    (*left, None, *right)
+                }
+                expression_type => {
+                    return Ok((
+                        Statement {
+                            range: self.range_from(start),
+                            statement_type: StatementType::Expression(Expression {
+                                expression_type,
+                                range: expression.range,
+                            }),
+                        },
+                        err,
+                    ));
+                }
+            },
+        };
+        // FIXME: how does this handle the case `x = y += 10` or `x = y = 10`
 
-                Some(Some(Statement {
-                    range: if_token.range.expanded(match &statement {
-                        Some(statement) => &statement.range.end,
-                        None => &end,
-                    }),
-                    statement_type: StatementType::If(IfStatement {
-                        condition,
-                        statements: statement.into_iter().collect(),
-                        elseif_statements: vec![],
-                        else_statements: vec![],
-                    }),
-                }))
-            }
+        if let Some((err, range)) = left.set_write() {
+            self.error(&err, range);
+        }
+        match left.expression_type {
+            ExpressionType::LValue(lvalue) => Ok((
+                Statement {
+                    range: self.range_from(start),
+                    statement_type: StatementType::Assignment(lvalue, operator, right),
+                },
+                err,
+            )),
+            _ => Err(err.unwrap_or(ParseError::UnexpectedToken)),
         }
     }
 
-    pub fn parse_for_loop(&mut self) -> EOFOr<Option<Statement>> {
-        let for_token = self.tokens.next()?;
+    pub fn parse_if_statement(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.next().range.start;
 
-        let name = ret_opt!(self.expect(TokenType::ID)?);
-        let _eq = ret_opt!(self.expect(TokenType::Operator(tokenizer::Operator::EQ))?);
-        let start = ret_opt!(self.parse_expression(false)?);
-        let _to = ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::TO))?);
-        let stop = ret_opt!(self.parse_expression(false)?);
+        let (condition, mut err) = self.parse_expression(false);
+        if err.is_none() {
+            err = self
+                .expect(TokenType::Keyword(tokenizer::Keyword::THEN))
+                .err();
+        }
 
-        let (step, err) = match self.optional(TokenType::Keyword(tokenizer::Keyword::STEP))? {
-            Some(_) => self.parse_expression(false)?.split(),
+        let mut ifs = IfStatement {
+            condition,
+            statements: Vec::new(),
+            elseif_statements: Vec::new(),
+            else_statements: Vec::new(),
+        };
+
+        if err.is_none() && self.tokens.peek().token_type != TokenType::NEWLINE {
+            let (statement, mut err) = self.parse_statement().split();
+            ifs.statements.extend(statement);
+
+            while err.is_none() {
+                match self.tokens.peek().token_type {
+                    TokenType::Keyword(tokenizer::Keyword::ELSEIF) => {
+                        self.tokens.next();
+                        let condition;
+                        (condition, err) = self.parse_expression(false);
+
+                        if err.is_none() {
+                            let statement;
+                            (statement, err) = self.parse_statement().split();
+                            ifs.elseif_statements
+                                .push((condition, statement.into_iter().collect()));
+                        }
+                    }
+                    TokenType::Keyword(tokenizer::Keyword::ELSE) => {
+                        self.tokens.next();
+                        let statement;
+                        (statement, err) = self.parse_statement().split();
+                        ifs.else_statements.extend(statement);
+                    }
+                    _ => break,
+                }
+            }
+
+            return (
+                Statement {
+                    range: self.range_from(start),
+                    statement_type: StatementType::If(ifs),
+                },
+                err,
+            );
+        }
+
+        if err.is_none() {
+            self.expect_newline().ok();
+        }
+
+        let mut part = tokenizer::Keyword::IF;
+        'outer: loop {
+            loop {
+                match self.tokens.peek().token_type {
+                    TokenType::Keyword(tokenizer::Keyword::END) => {
+                        match self.tokens.peek_nth(1).token_type {
+                            TokenType::Keyword(tokenizer::Keyword::IF) => {
+                                self.tokens.next();
+                                self.tokens.next();
+                                break 'outer;
+                            }
+                            _ => {
+                                let range = self.tokens.peek().range;
+                                self.fatal::<()>(
+                                    &"Dangling END keyword, did you mean END IF".into(),
+                                    range,
+                                    true,
+                                )
+                                .ok();
+                            }
+                        }
+                    }
+                    TokenType::EOF => {
+                        let eof_range = self.tokens.peek().range;
+                        err = self
+                            .fatal::<()>(
+                                &"Unexpected EOF, expected END IF".into(),
+                                eof_range,
+                                false,
+                            )
+                            .err();
+                        break 'outer;
+                    }
+
+                    TokenType::Keyword(tokenizer::Keyword::ELSE) => {
+                        part = tokenizer::Keyword::ELSE;
+                        self.tokens.next();
+                        self.expect_newline().ok();
+                        break;
+                    }
+                    TokenType::Keyword(tokenizer::Keyword::ELSEIF) => {
+                        part = tokenizer::Keyword::ELSEIF;
+                        self.tokens.next();
+
+                        let (condition, err) = self.parse_expression(false);
+                        if err.is_none()
+                            && self
+                                .expect(TokenType::Keyword(tokenizer::Keyword::THEN))
+                                .is_ok()
+                        {
+                            self.expect_newline().ok();
+                        }
+
+                        ifs.elseif_statements.push((condition, Vec::new()));
+                        break;
+                    }
+                    _ => {
+                        if let Some(statement) = self.parse_statement_full() {
+                            match part {
+                                tokenizer::Keyword::IF => &mut ifs.statements,
+                                tokenizer::Keyword::ELSEIF => {
+                                    &mut ifs.elseif_statements.last_mut().unwrap().1
+                                }
+                                tokenizer::Keyword::ELSE => &mut ifs.else_statements,
+                                _ => unreachable!(),
+                            }
+                            .push(statement);
+                        }
+                    }
+                }
+            }
+        }
+
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::If(ifs),
+            },
+            err,
+        )
+    }
+
+    pub fn parse_for_loop(&mut self) -> ParseResult<Statement> {
+        let start = self.tokens.next().range.start;
+
+        let name = self.id_or_invalid();
+        self.expect(TokenType::Operator(tokenizer::Operator::EQ))?;
+        let from = Ok(self.parse_expression(false)).must()?;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::TO))?;
+        let stop = Ok(self.parse_expression(false)).must()?;
+
+        let (step, mut err) = match self.optional(TokenType::Keyword(tokenizer::Keyword::STEP)) {
+            Some(_) => Ok(self.parse_expression(false)).split(),
             _ => (None, None),
         };
         if err.is_none() {
-            self.expect_newline()?.ok();
+            self.expect_newline().ok();
         }
 
-        let end;
         let mut statements = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    let range = self.tokens.next()?.range;
-                    match self.tokens.peek()?.token_type {
+                    let end_range = self.tokens.next().range;
+                    match self.tokens.peek().token_type {
                         TokenType::Keyword(tokenizer::Keyword::FOR) => {
-                            end = self.tokens.next()?.range.end;
-                            self.expect_newline();
+                            self.tokens.next();
                             break;
                         }
-                        _ => self.fatal::<()>(
-                            &"Dangling END keyword, did you mean END FOR".into(),
-                            range,
-                            true,
-                        ),
+                        _ => {
+                            self.fatal::<()>(
+                                &"Dangling END keyword, did you mean END FOR".into(),
+                                end_range,
+                                true,
+                            )
+                            .ok();
+                        }
                     };
                 }
                 TokenType::Keyword(tokenizer::Keyword::NEXT) => {
-                    end = self.tokens.next()?.range.end;
-                    self.expect_newline()?.ok();
+                    self.tokens.next();
+                    break;
+                }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    err = self
+                        .fatal::<()>(
+                            &"Unexpected EOF, expected NEXT or END FOR".into(),
+                            eof_range,
+                            false,
+                        )
+                        .err();
                     break;
                 }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         statements.push(statement);
                     }
                 }
             }
         }
 
-        Some(Some(Statement {
-            range: for_token.range.expanded(&end),
-            statement_type: StatementType::ForLoop(ForLoopStatement {
-                statements,
-                start,
-                stop,
-                step,
-                variable: LValue {
-                    range: name.range.clone(),
-                    lvalue_type: LValueType::Variable(VariableAccess {
-                        name,
-                        is_write: true,
-                    }),
-                },
-            }),
-        }))
+        Ok((
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::ForLoop(ForLoopStatement {
+                    statements,
+                    start: from,
+                    stop,
+                    step,
+                    variable: LValue {
+                        range: name.range.clone(),
+                        lvalue_type: LValueType::Variable(VariableAccess {
+                            name,
+                            is_write: true,
+                        }),
+                    },
+                }),
+            },
+            err,
+        ))
     }
 
-    pub fn parse_while_loop(&mut self) -> EOFOr<Option<Statement>> {
-        let do_token = self.tokens.next()?;
+    pub fn parse_while_loop(&mut self) -> ParseResultOk<Statement> {
+        let do_token = self.tokens.next();
+        let start = do_token.range.start;
         let is_inversed;
         let mut is_until = false;
 
-        let (mut condition, mut err) = match self.tokens.peek()?.token_type {
+        let (mut condition, mut err) = match self.tokens.peek().token_type {
             TokenType::Keyword(
                 keyword @ (tokenizer::Keyword::WHILE | tokenizer::Keyword::UNTIL),
             ) => {
-                self.tokens.next()?;
-
-                let mut err = None;
-                let condition = ret_opt!(self.parse_expression(false)?, err);
+                self.tokens.next();
 
                 is_inversed = false;
                 is_until = keyword == tokenizer::Keyword::UNTIL;
 
+                let (condition, err) = self.parse_expression(false);
                 (Some(condition), err)
             }
             _ => {
@@ -628,83 +577,98 @@ impl<I: Iterator<Item = char>> Parser<I> {
         };
 
         if err.is_none() {
-            self.expect_newline()?.ok();
+            self.expect_newline().ok();
         }
 
         err = None;
         let mut statements = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::LOOP) => {
+                    self.tokens.next();
+                    break;
+                }
+                TokenType::Keyword(tokenizer::Keyword::END) => {
+                    let range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Dangling END keyword, did you mean LOOP".into(),
+                        range,
+                        true,
+                    )
+                    .ok();
+                }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    err = self
+                        .fatal::<()>(&"Unexpected EOF, expected LOOP".into(), eof_range, false)
+                        .err();
                     break;
                 }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         statements.push(statement);
                     }
                 }
             }
         }
 
-        let mut end = self.tokens.next()?.range.end; // LOOP
-        if is_inversed {
-            (condition, err) = match self.tokens.peek()?.token_type {
+        let condition_start = self.tokens.peek().range.start;
+        if err.is_none() && is_inversed {
+            (condition, err) = match self.tokens.peek().token_type {
                 TokenType::Keyword(
                     keyword @ (tokenizer::Keyword::WHILE | tokenizer::Keyword::UNTIL),
                 ) => {
+                    self.tokens.next();
                     is_until = keyword == tokenizer::Keyword::UNTIL;
-                    self.parse_expression(false)?
+                    let (condition, err) = self.parse_expression(false);
+                    (Some(condition), err)
                 }
-                _ => {
-                    let range = self.tokens.peek()?.range;
-                    self.fatal_res(&"Expected either WHILE or UNTIL".into(), range, true, None)?
-                }
+                _ => (
+                    None,
+                    self.fatal::<()>(
+                        &"Expected either WHILE or UNTIL".into(),
+                        do_token.range,
+                        true,
+                    )
+                    .err(),
+                ),
             }
-            .split()
         }
 
-        if err.is_none() {
-            self.expect_newline()?.ok();
-        }
+        let condition = condition.unwrap_or_else(|| Expression {
+            expression_type: ExpressionType::Error,
+            range: self.range_from(condition_start),
+        });
 
-        let condition = match condition {
-            Some(condition) => {
-                if is_inversed {
-                    end = condition.range.end;
-                }
-                condition
-            }
-            None => Expression {
-                expression_type: ExpressionType::Error,
-                range: Range::new_point(end, self.file_id()),
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::WhileLoop(WhileLoopStatement {
+                    condition,
+                    is_inversed,
+                    is_until,
+                    statements,
+                }),
             },
-        };
-
-        Some(Some(Statement {
-            range: do_token.range.expanded(&end),
-            statement_type: StatementType::WhileLoop(WhileLoopStatement {
-                condition,
-                is_inversed,
-                is_until,
-                statements,
-            }),
-        }))
+            err,
+        )
     }
 
-    pub fn parse_try_catch(&mut self) -> EOFOr<Option<Statement>> {
-        let try_token = self.tokens.next()?;
-        self.expect_newline()?.ok();
+    pub fn parse_try_catch(&mut self) -> ParseResultOk<Statement> {
+        let start = self.tokens.next().range.start;
+        self.expect_newline().ok();
 
         let mut try_statements = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(
                     tokenizer::Keyword::CATCH
                     | tokenizer::Keyword::FINALLY
                     | tokenizer::Keyword::END,
-                ) => break,
+                )
+                | TokenType::EOF => break,
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         try_statements.push(statement)
                     }
                 }
@@ -713,57 +677,58 @@ impl<I: Iterator<Item = char>> Parser<I> {
 
         let mut catches = Vec::new();
 
-        if let TokenType::Keyword(tokenizer::Keyword::CATCH) = self.tokens.peek()?.token_type {
+        if let TokenType::Keyword(tokenizer::Keyword::CATCH) = self.tokens.peek().token_type {
             loop {
-                self.tokens.next()?;
+                self.tokens.next();
                 let var = loop {
                     if self
-                        .expect(TokenType::Symbol(tokenizer::Symbol::LPAREN))?
+                        .expect(TokenType::Symbol(tokenizer::Symbol::LPAREN))
                         .is_err()
                     {
                         break None;
                     }
 
-                    let Ok(data_type) = self.parse_type()? else {
-                        break None;
-                    };
+                    let var_start = self.tokens.peek().range.start;
+                    let data_type = self.parse_type();
 
-                    let Ok(name) = self.expect(TokenType::ID)? else {
-                        break None;
-                    };
+                    let name = self.id_or_invalid();
+                    let range = self.range_from(var_start);
 
-                    let help = self.previous_comments()?;
+                    let help = self.previous_comments();
 
                     if self
-                        .expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))?
+                        .expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))
                         .is_ok()
                     {
-                        self.expect_newline()?.ok();
+                        self.expect_newline().ok();
                     }
 
-                    break Some((data_type, name, help));
+                    break Some((data_type, name, help, range));
                 };
 
                 let mut statements = Vec::new();
                 let exit = loop {
-                    match self.tokens.peek()?.token_type.clone() {
+                    match self.tokens.peek().token_type.clone() {
                         TokenType::Keyword(tokenizer::Keyword::END) => {
-                            match self.tokens.peek_nth(1)?.token_type {
+                            match self.tokens.peek_nth(1).token_type {
                                 TokenType::Keyword(tokenizer::Keyword::TRY) => break true,
                                 _ => {
-                                    let range = self.tokens.peek()?.range;
+                                    let range = self.tokens.peek().range;
                                     self.fatal::<()>(
                                         &"Dangling END keyword, did you mean END TRY".into(),
                                         range,
                                         true,
                                     )
+                                    .ok();
                                 }
                             };
                         }
-                        TokenType::Keyword(tokenizer::Keyword::FINALLY) => break true,
+                        TokenType::Keyword(tokenizer::Keyword::FINALLY) | TokenType::EOF => {
+                            break true
+                        }
                         TokenType::Keyword(tokenizer::Keyword::CATCH) => break false,
                         _ => {
-                            if let Some(statement) = self.parse_statement()? {
+                            if let Some(statement) = self.parse_statement_full() {
                                 statements.push(statement)
                             }
                         }
@@ -771,36 +736,31 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 };
 
                 match var {
-                    Some((data_type, name, help)) => {
-                        let range = data_type.range.clone().merged(&name.range);
-                        catches.push((
-                            Statement {
-                                statement_type: StatementType::Declaration(vec![
-                                    InstanceVariable {
-                                        access: Access {
-                                            read: None,
-                                            write: None,
-                                        },
-                                        variable: Variable {
-                                            help,
+                    Some((data_type, name, help, range)) => catches.push((
+                        Statement {
+                            statement_type: StatementType::Declaration(vec![InstanceVariable {
+                                access: Access {
+                                    read: None,
+                                    write: None,
+                                },
+                                variable: Variable {
+                                    help,
 
-                                            range: range.clone(),
-                                            constant: false,
-                                            data_type,
-                                            access: VariableAccess {
-                                                name,
-                                                is_write: true,
-                                            },
-                                            descriptors: Vec::new(),
-                                            initial_value: None,
-                                        },
+                                    range: range.clone(),
+                                    constant: false,
+                                    data_type,
+                                    access: VariableAccess {
+                                        name,
+                                        is_write: true,
                                     },
-                                ]),
-                                range,
-                            },
-                            statements,
-                        ))
-                    }
+                                    descriptors: Vec::new(),
+                                    initial_value: None,
+                                },
+                            }]),
+                            range,
+                        },
+                        statements,
+                    )),
                     None => match catches.get_mut(0) {
                         Some((_, existing_statements)) => existing_statements,
                         None => &mut try_statements,
@@ -815,30 +775,32 @@ impl<I: Iterator<Item = char>> Parser<I> {
         }
 
         let finally = if self
-            .optional(TokenType::Keyword(tokenizer::Keyword::FINALLY))?
+            .optional(TokenType::Keyword(tokenizer::Keyword::FINALLY))
             .is_some()
         {
-            self.expect_newline()?.ok();
+            self.expect_newline().ok();
 
             let mut statements = Vec::new();
 
             loop {
-                match self.tokens.peek()?.token_type.clone() {
+                match self.tokens.peek().token_type.clone() {
                     TokenType::Keyword(tokenizer::Keyword::END) => {
-                        match self.tokens.peek_nth(1)?.token_type {
+                        match self.tokens.peek_nth(1).token_type {
                             TokenType::Keyword(tokenizer::Keyword::TRY) => break,
                             _ => {
-                                let range = self.tokens.peek()?.range;
+                                let range = self.tokens.peek().range;
                                 self.fatal::<()>(
                                     &"Dangling END keyword, did you mean END TRY".into(),
                                     range,
                                     true,
                                 )
+                                .ok();
                             }
                         };
                     }
+                    TokenType::EOF => break,
                     _ => {
-                        if let Some(statement) = self.parse_statement()? {
+                        if let Some(statement) = self.parse_statement_full() {
                             statements.push(statement)
                         }
                     }
@@ -850,62 +812,76 @@ impl<I: Iterator<Item = char>> Parser<I> {
             None
         };
 
-        self.tokens.next()?; // end
-        let end = self.tokens.next()?.range.end; // try
-        self.expect_newline()?.ok();
+        let mut err = None;
+        if self.tokens.peek().token_type == TokenType::EOF {
+            let eof_range = self.tokens.peek().range;
+            err = self
+                .fatal::<()>(&"Unexpected EOF, expected END TRY".into(), eof_range, false)
+                .err();
+        } else {
+            self.tokens.next();
+            self.tokens.next();
+        }
 
-        Some(Some(Statement {
-            range: Range {
-                start: try_token.range.start,
-                end,
-                file_id: self.file_id(),
+        (
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::TryCatch(TryCatchStatement {
+                    statements: try_statements,
+                    catches,
+                    finally,
+                }),
             },
-            statement_type: StatementType::TryCatch(TryCatchStatement {
-                statements: try_statements,
-                catches,
-                finally,
-            }),
-        }))
+            err,
+        )
     }
 
-    pub fn parse_choose_case(&mut self) -> EOFOr<Option<Statement>> {
-        let choose_token = self.tokens.next()?;
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::CASE))?);
+    pub fn parse_choose_case(&mut self) -> ParseResult<Statement> {
+        let start = self.tokens.next().range.start;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::CASE))?;
 
-        let mut err = None;
-        let choose = ret_opt!(self.parse_expression(false)?, err);
+        let (choose, mut err) = self.parse_expression(false);
         if err.is_none() {
-            self.expect_newline()?.ok();
+            self.expect_newline().ok();
         }
 
         let mut cases = Vec::new();
-        let mut end;
 
         'outer: loop {
-            end = self.tokens.peek()?.range.end;
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::CHOOSE) => {
-                            self.tokens.next()?;
-                            end = self.tokens.next()?.range.end;
-                            self.expect_newline()?.ok();
+                            self.tokens.next();
+                            self.tokens.next();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END CHOOSE".into(),
                                 range,
                                 true,
                             )
+                            .ok();
                         }
                     };
+                }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    err = self
+                        .fatal::<()>(
+                            &"Unexpected EOF, expected END CHOOSE".into(),
+                            eof_range,
+                            false,
+                        )
+                        .err();
+                    break;
                 }
                 _ => {}
             }
             if self
-                .expect(TokenType::Keyword(tokenizer::Keyword::CASE))?
+                .expect(TokenType::Keyword(tokenizer::Keyword::CASE))
                 .is_err()
             {
                 break;
@@ -913,10 +889,11 @@ impl<I: Iterator<Item = char>> Parser<I> {
 
             let mut specifiers = Vec::new();
             loop {
-                match self.tokens.peek()?.token_type {
+                let specifier_start = self.tokens.peek().range.start;
+                match self.tokens.peek().token_type {
                     TokenType::Keyword(tokenizer::Keyword::IS) => {
-                        let is = self.tokens.next()?;
-                        let operator = match self.tokens.peek()?.token_type {
+                        self.tokens.next();
+                        let operator = match self.tokens.peek().token_type {
                             TokenType::Operator(
                                 operator @ (tokenizer::Operator::GTE
                                 | tokenizer::Operator::GT
@@ -924,84 +901,80 @@ impl<I: Iterator<Item = char>> Parser<I> {
                                 | tokenizer::Operator::LT),
                             ) => operator,
                             _ => {
-                                let range = self.tokens.peek()?.range;
+                                let range = self.tokens.peek().range;
                                 err = self
                                     .fatal::<()>(
                                         &"Expected a Comparison Operator (>=, >, <=, <)".into(),
                                         range,
                                         true,
-                                    )?
+                                    )
                                     .err();
                                 break;
                             }
                         };
-                        self.tokens.next()?;
+                        self.tokens.next();
 
                         let expression;
-                        (expression, err) = self.parse_expression(false)?.split();
+                        (expression, err) = self.parse_expression(false);
 
-                        if let Some(expression) = expression {
-                            specifiers.push(CaseSpecifier {
-                                range: is.range.merged(&expression.range),
-                                specifier_type: CaseSpecifierType::Is(operator, expression),
-                            });
-                        }
+                        specifiers.push(CaseSpecifier {
+                            range: self.range_from(specifier_start),
+                            specifier_type: CaseSpecifierType::Is(operator, expression),
+                        });
                     }
                     TokenType::Keyword(tokenizer::Keyword::ELSE) => {
-                        let token = self.tokens.next()?;
+                        self.tokens.next();
                         specifiers.push(CaseSpecifier {
                             specifier_type: CaseSpecifierType::Else,
-                            range: token.range,
+                            range: self.range_from(specifier_start),
                         });
                     }
                     _ => {
                         let expression;
-                        (expression, err) = self.parse_expression(false)?.split();
+                        (expression, err) = self.parse_expression(false);
 
-                        if let Some(expression) = expression {
-                            match expression.expression_type {
-                                ExpressionType::Literal(Literal {
-                                    literal_type: tokenizer::Literal::NUMBER,
-                                    ..
+                        match expression.expression_type {
+                            ExpressionType::Literal(Literal {
+                                literal_type: tokenizer::Literal::NUMBER,
+                                ..
+                            })
+                            | ExpressionType::LValue(LValue {
+                                lvalue_type: LValueType::Variable(_) | LValueType::Member(..),
+                                ..
+                            }) if err.is_none()
+                                && self
+                                    .optional(TokenType::Keyword(tokenizer::Keyword::TO))
+                                    .is_some() =>
+                            {
+                                let up_to;
+                                (up_to, err) = self.parse_expression(false);
+
+                                specifiers.push(CaseSpecifier {
+                                    range: self.range_from(specifier_start),
+                                    specifier_type: CaseSpecifierType::To(expression, up_to),
                                 })
-                                | ExpressionType::LValue(LValue {
-                                    lvalue_type: LValueType::Variable(_),
-                                    ..
-                                }) if err.is_none()
-                                    && self
-                                        .optional(TokenType::Keyword(tokenizer::Keyword::TO))?
-                                        .is_some() =>
-                                {
-                                    let up_to;
-                                    (up_to, err) = self.parse_expression(false)?.split();
-
-                                    if let Some(up_to) = up_to {
-                                        specifiers.push(CaseSpecifier {
-                                            range: expression.range.clone().merged(&up_to.range),
-                                            specifier_type: CaseSpecifierType::To(
-                                                expression, up_to,
+                            }
+                            ExpressionType::Literal(_)
+                            | ExpressionType::LValue(LValue {
+                                lvalue_type: LValueType::Variable(_) | LValueType::Member(..),
+                                ..
+                            }) => specifiers.push(CaseSpecifier {
+                                range: self.range_from(specifier_start),
+                                specifier_type: CaseSpecifierType::Literals(expression),
+                            }),
+                            _ => {
+                                if err.is_none() {
+                                    err = self
+                                        .fatal::<()>(
+                                            &format!(
+                                                "Expected one of (LITERAL, CONSTANT, IS, ELSE) got {:?}",
+                                                expression.expression_type
                                             ),
-                                        })
-                                    }
-                                }
-                                ExpressionType::Literal(_)
-                                | ExpressionType::LValue(LValue {
-                                    lvalue_type: LValueType::Variable(_),
-                                    ..
-                                }) => specifiers.push(CaseSpecifier {
-                                    range: expression.range.clone(),
-                                    specifier_type: CaseSpecifierType::Literals(expression),
-                                }),
-                                _ => {
-                                    if err.is_none() {
-                                        let range = self.tokens.peek()?.range;
-                                        err = self.fatal::<()>(
-                                            &format!("Expected one of (LITERAL, CONSTANT, IS, ELSE) got {:?}", expression.expression_type),
-                                            range,
+                                            expression.range,
                                             true,
-                                        )?.err();
-                                        break;
-                                    }
+                                        )
+                                        .err();
+                                    break;
                                 }
                             }
                         }
@@ -1012,17 +985,17 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     break;
                 }
 
-                match self.tokens.peek()?.token_type {
+                match self.tokens.peek().token_type {
                     TokenType::Symbol(tokenizer::Symbol::COMMA) => {
-                        self.tokens.next()?;
+                        self.tokens.next();
                     }
                     TokenType::NEWLINE => {
-                        self.tokens.next()?;
+                        self.tokens.next();
                         break;
                     }
                     _ => {
-                        let range = self.tokens.peek()?.range;
-                        self.fatal::<()>(&"Expected either ',' or a Newline".into(), range, true)?
+                        let range = self.tokens.peek().range;
+                        self.fatal::<()>(&"Expected either ',' or a Newline".into(), range, true)
                             .ok();
                         break;
                     }
@@ -1032,32 +1005,32 @@ impl<I: Iterator<Item = char>> Parser<I> {
             let mut statements = Vec::new();
 
             loop {
-                match self.tokens.peek()?.token_type {
+                match self.tokens.peek().token_type {
                     TokenType::Keyword(tokenizer::Keyword::END) => {
-                        match self.tokens.peek_nth(1)?.token_type {
+                        match self.tokens.peek_nth(1).token_type {
                             TokenType::Keyword(tokenizer::Keyword::CHOOSE) => {
-                                self.tokens.next()?;
-                                end = self.tokens.next()?.range.end;
-                                self.expect_newline()?.ok();
+                                self.tokens.next();
+                                self.tokens.next();
                                 cases.push((specifiers, statements));
                                 break 'outer;
                             }
                             _ => {
-                                let range = self.tokens.peek()?.range;
+                                let range = self.tokens.peek().range;
                                 self.fatal::<()>(
                                     &"Dangling END keyword, did you mean END CHOOSE".into(),
                                     range,
                                     true,
                                 )
+                                .ok();
                             }
                         };
                     }
-                    TokenType::Keyword(tokenizer::Keyword::CASE) => {
+                    TokenType::Keyword(tokenizer::Keyword::CASE) | TokenType::EOF => {
                         cases.push((specifiers, statements));
                         break;
                     }
                     _ => {
-                        if let Some(statement) = self.parse_statement()? {
+                        if let Some(statement) = self.parse_statement_full() {
                             statements.push(statement)
                         }
                     }
@@ -1065,47 +1038,40 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         }
 
-        Some(Some(Statement {
-            range: Range {
-                start: choose_token.range.start,
-                end,
-                file_id: self.file_id(),
+        Ok((
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::Choose(ChooseCaseStatement { choose, cases }),
             },
-            statement_type: StatementType::Choose(ChooseCaseStatement { choose, cases }),
-        }))
+            err,
+        ))
     }
 
-    pub fn parse_call_statement(&mut self) -> EOFOr<Option<Statement>> {
-        let call_token = self.tokens.next()?;
+    pub fn parse_call_statement(&mut self) -> ParseResult<Statement> {
+        let call_token = self.tokens.next();
+        let start = call_token.range.start;
 
-        let call_type = match self.tokens.peek()?.token_type {
+        let call_type = match self.tokens.peek().token_type {
             TokenType::Keyword(tokenizer::Keyword::SUPER) => {
-                self.tokens.next()?;
+                self.tokens.next();
                 CallType::Super
             }
             TokenType::ID => {
-                let (group, name) = ret_opt!(self.parse_class_id()?);
+                let (group, name) = self.parse_class_id();
                 CallType::Ancestor(GroupedName::new(group, name))
             }
             _ => {
-                return Some(
-                    self.fatal(
-                        &"Expected SUPER or an Ancestor Class".into(),
-                        call_token.range,
-                        true,
-                    )?
-                    .ok(),
+                return self.fatal(
+                    &"Expected SUPER or an Ancestor Class".into(),
+                    call_token.range,
+                    true,
                 );
             }
         };
 
-        ret_opt!(self.expect(TokenType::Symbol(tokenizer::Symbol::COLONCOLON))?);
+        self.expect(TokenType::Symbol(tokenizer::Symbol::COLONCOLON))?;
 
-        let mut err = None;
-        let lvalue = ret_opt!(self.parse_lvalue(false)?, err);
-        if err.is_none() {
-            self.expect_newline()?.ok();
-        }
+        let (lvalue, err) = self.parse_lvalue(false);
 
         let function = match lvalue.lvalue_type {
             LValueType::Function(function) => function,
@@ -1118,88 +1084,64 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 post: None,
             },
             _ => {
-                return Some(
-                    self.fatal(&"Expected Function Name or Call".into(), lvalue.range, true)?
-                        .ok(),
-                );
+                return self.fatal(&"Expected Function Name or Call".into(), lvalue.range, true);
             }
         };
 
-        Some(Some(Statement {
-            range: Range {
-                start: call_token.range.start,
-                end: function.range.end,
-                file_id: self.file_id(),
+        Ok((
+            Statement {
+                range: self.range_from(start),
+                statement_type: StatementType::Call(CallStatement {
+                    call_type,
+                    function,
+                }),
             },
-            statement_type: StatementType::Call(CallStatement {
-                call_type,
-                function,
-            }),
-        }))
+            err,
+        ))
     }
 
-    pub fn parse_statement(&mut self) -> EOFOr<Option<Statement>> {
-        match self.tokens.peek()?.token_type {
+    pub fn parse_statement(&mut self) -> ParseResult<Statement> {
+        match self.tokens.peek().token_type {
             TokenType::Keyword(tokenizer::Keyword::CONSTANT) => {
-                Some(self.parse_instance_variable_declaration()?.value())
+                Ok(self.parse_instance_variable_declaration())
             }
-            TokenType::ID
-            | TokenType::Keyword(
-                tokenizer::Keyword::THIS | tokenizer::Keyword::SUPER | tokenizer::Keyword::PARENT,
-            ) => match self.tokens.peek_nth(1)?.token_type {
-                TokenType::ID => Some(self.parse_instance_variable_declaration()?.value()),
-                TokenType::Symbol(tokenizer::Symbol::COLON) => {
-                    let token = self.tokens.next()?;
-                    let colon = self.tokens.next()?;
-                    self.expect_newline();
-                    Some(Some(Statement {
-                        range: colon.range.merged(&token.range),
-                        statement_type: StatementType::Label(token),
-                    }))
-                }
-                _ => self.parse_expression_or_assignment(),
-            },
-            TokenType::Keyword(tokenizer::Keyword::THROW) => self.parse_throw(),
-            TokenType::Keyword(tokenizer::Keyword::DESTROY) => self.parse_destroy(),
-            TokenType::Keyword(tokenizer::Keyword::IF) => self.parse_if_statement(),
-            TokenType::Keyword(tokenizer::Keyword::RETURN) => self.parse_return(),
+            TokenType::Keyword(tokenizer::Keyword::THROW) => Ok(self.parse_throw()),
+            TokenType::Keyword(tokenizer::Keyword::DESTROY) => Ok(self.parse_destroy()),
+            TokenType::Keyword(tokenizer::Keyword::IF) => Ok(self.parse_if_statement()),
+            TokenType::Keyword(tokenizer::Keyword::RETURN) => Ok(self.parse_return()),
             TokenType::Keyword(tokenizer::Keyword::FOR) => self.parse_for_loop(),
-            TokenType::Keyword(tokenizer::Keyword::DO) => self.parse_while_loop(),
-            TokenType::Keyword(tokenizer::Keyword::TRY) => self.parse_try_catch(),
+            TokenType::Keyword(tokenizer::Keyword::DO) => Ok(self.parse_while_loop()),
+            TokenType::Keyword(tokenizer::Keyword::TRY) => Ok(self.parse_try_catch()),
             TokenType::Keyword(tokenizer::Keyword::CHOOSE) => self.parse_choose_case(),
             TokenType::Keyword(tokenizer::Keyword::CALL) => self.parse_call_statement(),
             TokenType::Keyword(tokenizer::Keyword::GOTO) => {
-                let goto = self.tokens.next()?;
-                let token = self.tokens.next()?;
-                self.expect_newline();
-                Some(Some(Statement {
-                    range: goto.range.merged(&token.range),
-                    statement_type: StatementType::Goto(token),
-                }))
+                let start = self.tokens.next().range.start;
+                let label = self.tokens.next();
+                Self::ok(Statement {
+                    range: self.range_from(start),
+                    statement_type: StatementType::Goto(label),
+                })
             }
             TokenType::Keyword(tokenizer::Keyword::EXIT) => {
-                let range = self.tokens.next()?.range;
-                self.expect_newline();
-                Some(Some(Statement {
+                let range = self.tokens.next().range;
+                Self::ok(Statement {
                     range,
                     statement_type: StatementType::Exit,
-                }))
+                })
             }
             TokenType::Keyword(tokenizer::Keyword::CONTINUE) => {
-                let range = self.tokens.next()?.range;
-                self.expect_newline();
-                Some(Some(Statement {
+                let range = self.tokens.next().range;
+                Self::ok(Statement {
                     range,
                     statement_type: StatementType::Continue,
-                }))
+                })
             }
             TokenType::Keyword(tokenizer::Keyword::HALT) => {
-                let range = self.tokens.next()?.range;
-                self.expect_newline();
-                Some(Some(Statement {
+                let range = self.tokens.next().range;
+                Self::ok(Statement {
                     range,
                     statement_type: StatementType::Halt,
-                }))
+                })
             }
             TokenType::Keyword(
                 tokenizer::Keyword::OPEN
@@ -1217,24 +1159,40 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 | tokenizer::Keyword::SELECTBLOB
                 | tokenizer::Keyword::UPDATE
                 | tokenizer::Keyword::UPDATEBLOB,
-            ) => self.parse_sql_statement(),
-            TokenType::NEWLINE => {
-                self.tokens.next()?;
-                Some(None)
-            }
-            _ => {
-                let Token {
-                    token_type, range, ..
-                } = self.tokens.peek()?;
-                return Some(
-                    self.fatal(
-                        &format!("Unexpected TokenType for Statement: {:?}", token_type),
-                        range,
-                        true,
-                    )?
-                    .ok(),
-                );
-            }
+            ) => self
+                .parse_sql_statement()
+                .map(|statement| (statement, None))
+                .ok_or(ParseError::UnexpectedToken),
+            TokenType::ID => match self.tokens.peek_nth(1).token_type {
+                TokenType::ID => Ok(self.parse_instance_variable_declaration()),
+                TokenType::Symbol(tokenizer::Symbol::COLON) => {
+                    let colon = self.tokens.next();
+                    self.tokens.next();
+                    Self::ok(Statement {
+                        range: self.range_from(colon.range.start),
+                        statement_type: StatementType::Label(colon),
+                    })
+                }
+                _ => self.parse_expression_or_assignment(),
+            },
+
+            _ => self.parse_expression_or_assignment(),
         }
+    }
+
+    pub fn parse_statement_full(&mut self) -> Option<Statement> {
+        if self.tokens.peek().token_type == TokenType::NEWLINE {
+            self.tokens.next();
+            return None;
+        }
+
+        let (statement, err) = self.parse_statement().ok()?;
+
+        // SQL statements consume their terminating ';' themselves
+        if !matches!(statement.statement_type, StatementType::SQL(_)) && err.is_none() {
+            self.expect_newline().ok();
+        }
+
+        Some(statement)
     }
 }

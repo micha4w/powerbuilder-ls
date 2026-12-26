@@ -200,12 +200,15 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
                     _ => not_found!(),
                 }
             }
-            parser::LValueType::Index(array, index) => {
+            parser::LValueType::Index(array, indices) => {
                 let array_type = self.resolve_lvalue(array, annot).resolved_type.clone();
-                self.resolve_expression(index, annot);
+                for index in indices {
+                    self.resolve_expression(index, annot);
+                }
 
                 resolved_lvalue = None;
                 resolved_type = match array_type {
+                    ResolvedType::Array(_) if indices.len() == 0 => array_type,
                     ResolvedType::Array(sub_type) => *sub_type,
                     _ => ResolvedType::Unknown,
                 };

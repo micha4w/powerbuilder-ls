@@ -1,152 +1,132 @@
 use super::*;
 use crate::{
-    tokenizer::{self, Token, TokenType},
+    check_enum,
+    tokenizer::{
+        self, Token,
+        TokenType::{self},
+    },
     types::*,
+    unwrap_enum,
 };
 
 impl<I: Iterator<Item = char>> Parser<I> {
-    pub fn parse_descriptors(&mut self) -> EOFOrParserResult<Vec<Descriptor>> {
+    pub fn parse_descriptors(&mut self) -> ParseResult<Vec<Descriptor>> {
         let mut descriptors = Vec::new();
         loop {
             if !self
-                .optional(TokenType::Keyword(tokenizer::Keyword::DESCRIPTOR))?
+                .optional(TokenType::Keyword(tokenizer::Keyword::DESCRIPTOR))
                 .is_some()
             {
-                return Some(Ok(descriptors));
+                return Self::ok(descriptors);
             }
 
-            let mut err = None;
-            let key = ret_res!(
-                self.expect(TokenType::Literal(tokenizer::Literal::STRING))?,
-                err
-            );
-            if err.is_none() {
-                ret_res!(
-                    self.expect(TokenType::Operator(tokenizer::Operator::EQ))?,
-                    err
-                );
-            }
-            if err.is_none() {
-                let value = ret_res!(
-                    self.expect(TokenType::Literal(tokenizer::Literal::STRING))?,
-                    err
-                );
+            let key = self.expect(TokenType::Literal(tokenizer::Literal::STRING))?;
+            let _eq = self.expect(TokenType::Operator(tokenizer::Operator::EQ))?;
+            let value = self.expect(TokenType::Literal(tokenizer::Literal::STRING))?;
 
-                if err.is_some() {
-                    return Some(ParseResultT::new(descriptors, err));
-                }
-
-                descriptors.push(Descriptor { key, value });
-            }
+            descriptors.push(Descriptor { key, value });
         }
     }
 
     pub fn parse_argument_list_declaration(
         &mut self,
-    ) -> EOFOrParserResult<(Range, Vec<Argument>, Option<Token>)> {
-        let start = ret_res!(self.expect(TokenType::Symbol(tokenizer::Symbol::LPAREN))?)
-            .range
-            .start;
+    ) -> ParseResult<(Vec<Argument>, Option<Token>)> {
+        self.expect(TokenType::Symbol(tokenizer::Symbol::LPAREN))?;
 
-        let mut end = Position {
-            line: start.line,
-            column: start.column + 1,
-        };
         let mut vararg = None;
         let mut err = None;
 
         let mut arguments = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Symbol(tokenizer::Symbol::RPAREN) => {
-                    end = self.tokens.next()?.range.end;
+                    self.tokens.next();
                     break;
                 }
                 TokenType::Symbol(tokenizer::Symbol::DOTDOTDOT) => {
-                    let token = self.tokens.next()?;
-                    end = self.tokens.next()?.range.end;
-                    vararg = Some(token);
-
-                    match self.expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))? {
-                        Ok(token) => end = token.range.end,
-                        Err(res_err) => err = Some(res_err),
-                    }
+                    vararg = Some(self.tokens.next());
+                    err = self
+                        .expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))
+                        .err();
                     break;
                 }
                 _ => {}
             };
 
             let is_ref = self
-                .optional(TokenType::Keyword(tokenizer::Keyword::REF))?
+                .optional(TokenType::Keyword(tokenizer::Keyword::REF))
                 .is_some();
-            let readonly = self.optional(TokenType::Keyword(tokenizer::Keyword::READONLY))?;
+            let readonly = self.optional(TokenType::Keyword(tokenizer::Keyword::READONLY));
 
-            let vars;
-            (vars, err) = self.parse_variable_declaration(readonly, false)?.split();
-
-            if let Some(variables) = vars {
-                for variable in variables {
-                    arguments.push(Argument { is_ref, variable });
-                }
+            let variables;
+            (variables, err) = self.parse_variable_declaration(readonly, false);
+            for variable in variables {
+                arguments.push(Argument { is_ref, variable });
             }
 
             if err.is_some() {
                 break;
             }
 
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Symbol(tokenizer::Symbol::COMMA) => {
-                    end = self.tokens.next()?.range.end;
+                    self.tokens.next();
                 }
                 TokenType::Symbol(tokenizer::Symbol::RPAREN) => {
-                    end = self.tokens.next()?.range.end;
+                    self.tokens.next();
                     break;
                 }
                 _ => {
-                    let range = self.tokens.peek()?.range;
+                    let range = self.tokens.peek().range;
                     err = self
-                        .fatal::<()>(&"Expected ',' or ')'".into(), range, true)?
+                        .fatal::<()>(&"Expected ',' or ')'".into(), range, true)
                         .err();
+                    break;
                 }
             }
         }
 
-        Some(ParseResult::new(
-            (
-                Range {
-                    start,
-                    end,
-                    file_id: self.file_id(),
-                },
-                arguments,
-                vararg,
-            ),
-            err,
-        ))
+        Ok(((arguments, vararg), err))
     }
 
-    pub fn parse_event_header(&mut self) -> EOFOrParserResult<(Event, Position)> {
-        let start = ret_res!(self.expect(TokenType::Keyword(tokenizer::Keyword::EVENT))?)
-            .range
-            .start;
-
-        let returns = if self
-            .optional(TokenType::Keyword(tokenizer::Keyword::TYPE))?
+    pub fn parse_throws(&mut self) -> Vec<DataType> {
+        let mut throws = Vec::new();
+        if self
+            .optional(TokenType::Keyword(tokenizer::Keyword::THROWS))
             .is_some()
         {
-            Some(ret_res!(self.parse_type()?))
-        } else {
-            None
-        };
+            loop {
+                let throw = self.parse_type();
+                throws.push(throw);
 
-        let name = ret_res!(self.expect(TokenType::ID)?);
+                if self
+                    .optional(TokenType::Symbol(tokenizer::Symbol::COMMA))
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        }
+        throws
+    }
 
-        let mut end;
+    pub fn parse_event_header(&mut self) -> ParseResultOk<(Event, Position)> {
+        let start = self.tokens.peek().range.start;
+        let help = self.previous_comments();
+
+        self.expect(TokenType::Keyword(tokenizer::Keyword::EVENT))
+            .unwrap();
+
+        let returns = self
+            .optional(TokenType::Keyword(tokenizer::Keyword::TYPE))
+            .map(|_| self.parse_type());
+
+        let name = self.id_or_invalid();
+
         let mut err = None;
-        let event_type = match self.tokens.peek()?.token_type {
+        let event_type = match self.tokens.peek().token_type {
             TokenType::ID => {
-                let system = self.tokens.next()?;
-                end = system.range.end;
+                let system = self.tokens.next();
 
                 if returns.is_some() {
                     self.error(
@@ -158,13 +138,12 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 EventType::System(system.content)
             }
             TokenType::Symbol(tokenizer::Symbol::LPAREN) => {
-                end = self.tokens.peek()?.range.end;
                 let list;
-                (list, err) = self.parse_argument_list_declaration()?.split();
+                (list, err) = self.parse_argument_list_declaration().split();
                 EventType::User(
                     returns,
                     match list {
-                        Some((range, arguments, vararg)) => {
+                        Some((arguments, vararg)) => {
                             if let Some(vararg) = vararg {
                                 self.error(
                                     &"Events cannot have variadic Arguments".into(),
@@ -172,7 +151,6 @@ impl<I: Iterator<Item = char>> Parser<I> {
                                 );
                             }
 
-                            end = range.end;
                             arguments
                         }
                         None => Vec::new(),
@@ -181,16 +159,11 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
             _ => {
                 // TODO what event type is this?
-                end = name.range.end;
-
                 if returns.is_some() {
+                    let range = self.range_from(start);
                     self.error(
                         &"Can't specify a return Type when declaring a Predefined Event".into(),
-                        Range {
-                            start,
-                            end,
-                            file_id: self.file_id(),
-                        },
+                        range,
                     );
                 }
 
@@ -198,132 +171,100 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         };
 
+        let range = self.range_from(start);
         let mut newline = None;
         if err.is_none() {
-            match self.expect_newline()? {
+            match self.expect_newline() {
                 Ok(token) => newline = Some(token),
                 Err(new_err) => err = Some(new_err),
             }
         }
         let body_start = match newline {
             Some(token) => token.range.end,
-            None => self.tokens.peek()?.range.start,
+            None => self.tokens.peek().range.start,
         };
 
-        Some(ParseResult::new(
+        (
             (
                 Event {
-                    help: None,
+                    help,
                     name,
                     event_type,
-                    range: Range {
-                        start,
-                        end,
-                        file_id: self.file_id(),
-                    },
+                    range,
                 },
                 body_start,
             ),
             err,
-        ))
+        )
     }
 
-    pub fn parse_function_header(&mut self) -> EOFOrParserResult<(Function, Position)> {
-        let start = self.tokens.peek()?.range.start;
+    pub fn parse_function_header(&mut self) -> ParseResultOk<(Function, Position)> {
+        let start = self.tokens.peek().range.start;
+        let help = self.previous_comments();
 
-        let scope_modif = if let TokenType::ScopeModif(scope_modif) = self.tokens.peek()?.token_type
-        {
-            self.tokens.next()?;
-            Some(scope_modif)
-        } else {
-            None
-        };
+        let scope_modif = check_enum!(self.tokens.peek().token_type, TokenType::ScopeModif)
+            .and_then(|modif| {
+                self.tokens.next();
+                Some(modif)
+            });
+        let access =
+            check_enum!(self.tokens.peek().token_type, TokenType::AccessType).and_then(|modif| {
+                self.tokens.next();
+                Some(modif)
+            });
 
-        let access = if let TokenType::AccessType(access) = self.tokens.peek()?.token_type {
-            self.tokens.next()?;
-            Some(access)
-        } else {
-            None
-        };
-
-        let returns = match self.tokens.peek()?.token_type {
+        let returns = match self.tokens.peek().token_type {
             TokenType::Keyword(tokenizer::Keyword::FUNCTION) => {
-                self.tokens.next()?;
-                Some(ret_res!(self.parse_type()?))
+                self.tokens.next();
+                Some(self.parse_type())
             }
             TokenType::Keyword(tokenizer::Keyword::SUBROUTINE) => {
-                self.tokens.next()?;
+                self.tokens.next();
                 None
             }
             _ => {
-                let range = self.tokens.peek()?.range;
-                return self.fatal_res(
-                    &"Expected FUNCTION or SUBROUTINE".into(),
+                let range = self.tokens.peek().range;
+                unreachable!(
+                    "Expected either FUNCTION or SUBROUTINE, got {:?} (at {})",
+                    self.tokens.peek().token_type,
                     range,
-                    true,
-                    None,
                 );
             }
         };
 
-        let name = ret_res!(self.expect(TokenType::ID)?);
-        let mut end = name.range.end;
+        let name = self.id_or_invalid();
 
-        let (list, mut err) = self.parse_argument_list_declaration()?.split();
-        let (arguments, vararg) = match list {
-            Some((range, arguments, vararg)) => {
-                end = range.end;
-                (arguments, vararg)
-            }
-            None => (Vec::new(), None),
+        let (list, mut err) = self.parse_argument_list_declaration().split();
+        let (arguments, vararg) = list.unwrap_or_default();
+
+        let throws = if err.is_none() {
+            self.parse_throws()
+        } else {
+            Vec::new()
         };
 
-        let mut throws = Vec::new();
         if err.is_none() {
-            if let Some(token) = self.optional(TokenType::Keyword(tokenizer::Keyword::THROWS))? {
-                end = token.range.end;
-
-                loop {
-                    let (throw, res_err) = self.parse_type()?.split();
-                    if let Some(throw) = throw {
-                        end = throw.range.end;
-                        throws.push(throw);
-                    }
-                    if let Some(res_err) = res_err {
-                        err = Some(res_err);
-                        break;
-                    }
-
-                    match self.optional(TokenType::Symbol(tokenizer::Symbol::COMMA))? {
-                        Some(token) => end = token.range.end,
-                        None => break,
-                    }
-                }
-            }
-        }
-
-        if err.is_none() {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::RPCFUNC) => {
-                    end = self.tokens.next()?.range.end;
+                    self.tokens.next();
                 }
                 TokenType::Keyword(tokenizer::Keyword::LIBRARY) => {
-                    end = self.tokens.next()?.range.end;
+                    self.tokens.next();
                     err = self
-                        .expect(TokenType::Literal(tokenizer::Literal::STRING))?
+                        .expect(TokenType::Literal(tokenizer::Literal::STRING))
                         .err();
 
                     if err.is_none()
                         && self
-                            .optional(TokenType::Keyword(tokenizer::Keyword::ALIAS))?
+                            .optional(TokenType::Keyword(tokenizer::Keyword::ALIAS))
                             .is_some()
                     {
                         err = self
-                            .expect(TokenType::Keyword(tokenizer::Keyword::FOR))?
+                            .expect(TokenType::Keyword(tokenizer::Keyword::FOR))
                             .err();
                         if err.is_none() {
                             err = self
-                                .expect(TokenType::Literal(tokenizer::Literal::STRING))?
+                                .expect(TokenType::Literal(tokenizer::Literal::STRING))
                                 .err();
                         }
                     }
@@ -332,22 +273,23 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         }
 
+        let range = self.range_from(start);
         let mut newline = None;
         if err.is_none() {
-            match self.expect_newline()? {
+            match self.expect_newline() {
                 Ok(token) => newline = Some(token),
                 Err(new_err) => err = Some(new_err),
             }
         }
         let body_start = match newline {
             Some(token) => token.range.end,
-            None => self.tokens.peek()?.range.start,
+            None => self.tokens.peek().range.start,
         };
 
-        Some(ParseResult::new(
+        (
             (
                 Function {
-                    help: None,
+                    help,
 
                     returns,
                     scope_modif,
@@ -357,62 +299,68 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     vararg,
                     throws,
 
-                    range: Range {
-                        start,
-                        end,
-                        file_id: self.file_id(),
-                    },
+                    range,
                 },
                 body_start,
             ),
             err,
-        ))
+        )
     }
 
-    pub fn parse_event(&mut self) -> EOFOr<Option<TopLevel>> {
-        let (mut event, body_start) = ret_opt!(self.parse_event_header()?);
-        event.help = self.previous_comments()?;
+    pub fn parse_event(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
+        let ((mut event, body_start), _) = self.parse_event_header();
+        event.help = self.previous_comments().or(event.help);
 
         let mut statements = Vec::new();
-        let end;
+        let range;
         let body_end;
 
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::EVENT) => {
-                            body_end = self.tokens.next()?.range.start;
-                            end = self.tokens.next()?.range.end;
+                            body_end = self.tokens.next().range.start;
+                            self.tokens.next();
+                            range = self.range_from(start);
 
-                            self.expect_newline()?.ok();
+                            self.expect_newline().ok();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END EVENT".into(),
                                 range,
                                 true,
-                            )?
+                            )
                             .ok();
                         }
                     }
                 }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END EVENT".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    body_end = self.tokens.peek().range.start;
+                    range = self.range_from(start);
+                    break;
+                }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         statements.push(statement);
                     }
                 }
             };
         }
 
-        Some(Some(TopLevel {
-            range: Range {
-                start: event.range.start,
-                end,
-                file_id: self.file_id(),
-            },
+        TopLevel {
+            range,
             top_level_type: TopLevelType::EventBody(EventBody {
                 header: event,
                 statements,
@@ -422,29 +370,30 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     file_id: self.file_id(),
                 },
             }),
-        }))
+        }
     }
 
-    pub fn parse_function(&mut self) -> EOFOr<Option<TopLevel>> {
-        let (mut function, body_start) = ret_opt!(self.parse_function_header()?);
-        function.help = self.previous_comments()?;
+    pub fn parse_function(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
+        let ((mut function, body_start), _) = self.parse_function_header();
+        function.help = self.previous_comments().or(function.help);
 
         let mut statements = Vec::new();
-        let end;
+        let range;
         let body_end;
 
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(
                             function_type @ (tokenizer::Keyword::FUNCTION
                             | tokenizer::Keyword::SUBROUTINE),
                         ) => {
-                            body_end = self.tokens.next()?.range.start;
+                            body_end = self.tokens.next().range.start;
 
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
+                            let close = self.tokens.next();
+                            range = self.range_from(start);
 
                             if (function.returns.is_none())
                                 ^ (function_type == tokenizer::Keyword::SUBROUTINE)
@@ -460,11 +409,11 @@ impl<I: Iterator<Item = char>> Parser<I> {
                                 );
                             }
 
-                            self.expect_newline()?.ok();
+                            self.expect_newline().ok();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &if function.returns.is_none() {
                                     "Dangling END keyword, did you mean END SUBROUTINE"
@@ -474,25 +423,33 @@ impl<I: Iterator<Item = char>> Parser<I> {
                                 .into(),
                                 range,
                                 true,
-                            )?
+                            )
                             .ok();
                         }
                     }
                 }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END FUNCTION or END SUBROUTINE".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    body_end = self.tokens.peek().range.start;
+                    range = self.range_from(start);
+                    break;
+                }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         statements.push(statement);
                     }
                 }
             };
         }
 
-        Some(Some(TopLevel {
-            range: Range {
-                start: function.range.start,
-                end,
-                file_id: self.file_id(),
-            },
+        TopLevel {
+            range,
             top_level_type: TopLevelType::FunctionBody(FunctionBody {
                 header: function,
                 statements,
@@ -502,72 +459,86 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     file_id: self.file_id(),
                 },
             }),
-        }))
+        }
     }
 
-    pub fn parse_on(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::ON))?)
-            .range
-            .start;
-        let class = ret_opt!(self.expect(TokenType::ID)?);
-        ret_opt!(self.expect(TokenType::Symbol(tokenizer::Symbol::DOT))?);
+    pub fn parse_on(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::ON))
+            .unwrap();
+        let class = self.id_or_invalid();
+        self.expect(TokenType::Symbol(tokenizer::Symbol::DOT)).ok();
 
         let name;
-        match self.tokens.peek()?.token_type {
+        match self.tokens.peek().token_type {
             TokenType::Keyword(tokenizer::Keyword::CREATE | tokenizer::Keyword::DESTROY) => {
-                name = self.tokens.next()?;
+                name = self.tokens.next();
             }
             _ => {
-                let range = self.tokens.peek()?.range;
-                return Some(
-                    self.fatal(&"Expected either CREATE or DESTROY".into(), range, true)?
-                        .ok(),
-                );
+                let range = self.tokens.peek().range;
+                self.error(&"Expected either CREATE or DESTROY".into(), range);
+                name = Token {
+                    range: Range::new(
+                        self.tokens.prev().map_or_default(|token| token.range.end),
+                        self.tokens.peek().range.start,
+                        self.file_id(),
+                    ),
+                    token_type: TokenType::INVALID,
+                    content: String::new(),
+                    error: None,
+                }
             }
         };
 
-        let body_start = match self.expect_newline()? {
+        let body_start = match self.expect_newline() {
             Ok(newline) => newline.range.end,
-            Err(_) => self.tokens.peek()?.range.start,
+            Err(_) => self.tokens.peek().range.start,
         };
         let body_end;
 
         let mut statements = Vec::new();
-        let end;
+        let range;
 
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::ON) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
-                            body_end = close.range.start;
+                            self.tokens.next();
+                            body_end = self.tokens.next().range.start;
+                            range = self.range_from(start);
 
-                            self.expect_newline()?.ok();
+                            self.expect_newline().ok();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END ON".into(),
                                 range,
                                 true,
-                            )?
+                            )
                             .ok();
                         }
                     }
                 }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(&"Unexpected EOF, expected END ON".into(), eof_range, true)
+                        .ok();
+                    body_end = self.tokens.peek().range.start;
+                    range = self.range_from(start);
+                    break;
+                }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         statements.push(statement);
                     }
                 }
             };
         }
 
-        Some(Some(TopLevel {
+        TopLevel {
             top_level_type: TopLevelType::OnBody(OnBody {
                 header: On {
                     class: DataType::simple(class),
@@ -580,52 +551,42 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     file_id: self.file_id(),
                 },
             }),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_datatype_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = self.tokens.peek()?.range.start;
+    pub fn parse_datatype_decl(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
 
-        let scope = if let TokenType::ScopeModif(scope) = self.tokens.peek()?.token_type {
-            self.tokens.next()?;
+        let scope = if let TokenType::ScopeModif(scope) = self.tokens.peek().token_type {
+            self.tokens.next();
             Some(scope)
         } else {
             None
         };
 
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::TYPE))?);
-        let id = ret_opt!(self.expect(TokenType::ID)?);
-        let name = DataType::simple(id);
-        let mut base_pos = name.range.end;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::TYPE))
+            .unwrap();
+        let name = DataType::simple(self.id_or_invalid());
 
-        let (base, mut err) = match self.expect(TokenType::Keyword(tokenizer::Keyword::FROM))? {
-            Ok(from) => {
-                base_pos = from.range.end;
-                self.parse_type()?.split()
-            }
+        let (base, mut err) = match self.expect(TokenType::Keyword(tokenizer::Keyword::FROM)) {
+            Ok(_) => (Some(self.parse_type()), None),
             Err(err) => (None, Some(err)),
         };
 
         let within = if err.is_none()
             && self
-                .optional(TokenType::Keyword(tokenizer::Keyword::WITHIN))?
+                .optional(TokenType::Keyword(tokenizer::Keyword::WITHIN))
                 .is_some()
         {
-            let within;
-            (within, err) = self.parse_type()?.split();
-            within
+            Some(self.parse_type())
         } else {
             None
         };
 
         // TODO(diagnostics): autoinstantiate and native cannot be used together
         let autoinstantiate = if err.is_none() {
-            self.optional(TokenType::Keyword(tokenizer::Keyword::AUTOINSTANTIATE))?
+            self.optional(TokenType::Keyword(tokenizer::Keyword::AUTOINSTANTIATE))
         } else {
             None
         };
@@ -633,10 +594,10 @@ impl<I: Iterator<Item = char>> Parser<I> {
         let mut native = None;
         if err.is_none()
             && self
-                .optional(TokenType::Keyword(tokenizer::Keyword::NATIVE))?
+                .optional(TokenType::Keyword(tokenizer::Keyword::NATIVE))
                 .is_some()
         {
-            match self.expect(TokenType::Literal(tokenizer::Literal::STRING))? {
+            match self.expect(TokenType::Literal(tokenizer::Literal::STRING)) {
                 Ok(literal) => native = Some(literal),
                 Err(e) => err = Some(e),
             }
@@ -644,54 +605,76 @@ impl<I: Iterator<Item = char>> Parser<I> {
 
         let mut descriptors = None;
         if err.is_none() {
-            (descriptors, err) = self.parse_descriptors()?.split();
+            (descriptors, err) = self.parse_descriptors().split();
         }
 
         if err.is_none() {
-            self.expect_newline()?.ok();
+            self.expect_newline().ok();
         }
 
-        let end;
+        let range;
         let mut variables = Vec::new();
         let mut events = Vec::new();
         let mut functions = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type {
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::TYPE) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
+                            self.tokens.next();
+                            self.tokens.next();
+                            range = self.range_from(start);
 
-                            self.expect_newline()?.ok();
+                            self.expect_newline().ok();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.next()?.range;
+                            let end_range = self.tokens.next().range;
                             self.error(
                                 &"Dangling END keyword, did you mean END TYPE".into(),
-                                range.clone(),
+                                end_range,
                             );
-                            end = range.end;
+                            range = self.range_from(start);
 
-                            self.consume_line()?;
+                            self.consume_line();
                             break;
                         }
                     }
                 }
                 TokenType::Keyword(tokenizer::Keyword::EVENT) => {
-                    if let Some((event, _)) = self.parse_event_header()?.value() {
-                        events.push(event);
-                    }
+                    let ((event, _), _) = self.parse_event_header();
+                    events.push(event);
                 }
-                TokenType::AccessType(_) | TokenType::Keyword(tokenizer::Keyword::FUNCTION) => {
-                    if let Some((function, _)) = self.parse_function_header()?.value() {
-                        functions.push(function);
+                TokenType::AccessType(_) => {
+                    if self.tokens.peek_nth(1).token_type
+                        != TokenType::Keyword(tokenizer::Keyword::FUNCTION)
+                    {
+                        let range = self.tokens.peek_nth(1).range;
+                        self.fatal::<()>(
+                            &"Expected FUNCTION after access modifier".into(),
+                            range,
+                            true,
+                        )
+                        .ok();
+                        continue;
                     }
+
+                    let ((function, _), _) = self.parse_function_header();
+                    functions.push(function);
+                }
+                TokenType::Keyword(tokenizer::Keyword::FUNCTION) => {
+                    let ((function, _), _) = self.parse_function_header();
+                    functions.push(function);
+                }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(&"Unexpected EOF, expected END TYPE".into(), eof_range, true)
+                        .ok();
+                    range = self.range_from(start);
+                    break;
                 }
                 _ => {
-                    if let Some(statement) = self.parse_statement()? {
+                    if let Some(statement) = self.parse_statement_full() {
                         match statement.statement_type {
                             StatementType::Declaration(vars) => {
                                 variables.extend(vars);
@@ -708,7 +691,7 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
         }
 
-        Some(Some(TopLevel {
+        TopLevel {
             top_level_type: TopLevelType::DatatypeDecl(DatatypeDecl {
                 class: Class {
                     scope,
@@ -723,189 +706,172 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 events,
                 functions,
                 help: None, // TODO(help): ...
-                range: Range {
-                    start,
-                    end,
-                    file_id: self.file_id(),
-                },
+                range: range.clone(),
             }),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_scoped_variable_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = self.tokens.peek()?.range.start;
+    pub fn parse_scoped_variable_decl(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
 
-        let scope = match self.optional(TokenType::ScopeModif(tokenizer::ScopeModif::GLOBAL))? {
+        let scope = match self.optional(TokenType::ScopeModif(tokenizer::ScopeModif::GLOBAL)) {
             Some(_) => tokenizer::ScopeModif::GLOBAL,
             None => tokenizer::ScopeModif::SHARED,
         };
-        let variable = ret_opt!(self.parse_instance_variable_declaration()?);
+        let (variable, err) = self.parse_instance_variable_declaration();
+        let range = self.range_from(start);
+        if err.is_none() {
+            self.expect_newline().ok();
+        }
+        let vars = unwrap_enum!(variable.statement_type, StatementType::Declaration);
 
-        if let StatementType::Declaration(vars) = variable.statement_type {
-            if vars[0].access.read.is_some() || vars[0].access.write.is_some() {
+        if vars[0].access.read.is_some() || vars[0].access.write.is_some() {
+            self.error(
+                &"File level variable cannot specify Access Rights".into(),
+                variable.range.clone(),
+            );
+        }
+        for var in &vars {
+            if let Some(expr) = &var.variable.initial_value {
                 self.error(
-                    &"File level variable cannot specify Access Rights".into(),
-                    variable.range.clone(),
-                );
-            }
-            for var in &vars {
-                if let Some(expr) = &var.variable.initial_value {
-                    self.error(
                         &format!(
                             "Freestanding file level variable cannot be instantiated directly, consider putting them into a {} VARIABLES block",
                             scope
                         ),
                         expr.range.clone(),
                     );
-                }
             }
+        }
 
-            Some(Some(TopLevel {
-                range: Range {
-                    start,
-                    end: variable.range.end,
-                    file_id: self.file_id(),
-                },
-                top_level_type: TopLevelType::ScopedVariableDecl(
-                    vars.into_iter()
-                        .map(|var| ScopedVariable {
-                            scope,
-                            variable: var.variable,
-                        })
-                        .collect(),
-                ),
-            }))
-        } else {
-            unreachable!();
+        TopLevel {
+            range,
+            top_level_type: TopLevelType::ScopedVariableDecl(
+                vars.into_iter()
+                    .map(|var| ScopedVariable {
+                        scope,
+                        variable: var.variable,
+                    })
+                    .collect(),
+            ),
         }
     }
 
-    pub fn parse_scoped_variables_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = self.tokens.peek()?.range.start;
+    pub fn parse_scoped_variables_decl(&mut self) -> TopLevel {
+        let scope_token = self.tokens.next();
+        let start = scope_token.range.start;
+        let scope = unwrap_enum!(scope_token.token_type, TokenType::ScopeModif);
+        self.expect(TokenType::Keyword(tokenizer::Keyword::VARIABLES))
+            .unwrap();
 
-        let scope = match self.tokens.peek()?.token_type {
-            TokenType::ScopeModif(scope) => {
-                self.tokens.next()?;
-                scope
-            }
-            _ => {
-                let range = self.tokens.peek()?.range;
-                return Some(
-                    self.fatal(
-                        &"Expected a Scope Modifier (Global, Shared)".into(),
-                        range,
-                        true,
-                    )?
-                    .ok(),
-                );
-            }
-        };
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::VARIABLES))?);
-        self.expect_newline()?.ok();
+        self.expect_newline().ok();
 
-        let end;
+        let range;
         let mut declarations = Vec::new();
         loop {
-            match self.tokens.peek()?.token_type.clone() {
+            match self.tokens.peek().token_type.clone() {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::VARIABLES) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
+                            self.tokens.next();
+                            self.tokens.next();
+                            range = self.range_from(start);
 
                             let _ = self.expect_newline();
                             break;
                         }
                         _ => {
-                            end = self.tokens.peek()?.range.end;
-                            let range = self.tokens.peek()?.range;
+                            let end_range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END VARIABLES".into(),
-                                range,
+                                end_range,
                                 true,
-                            )?
+                            )
                             .ok();
+                            range = self.range_from(start);
                             break;
                         }
                     }
                 }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END VARIABLES".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    range = self.range_from(start);
+                    break;
+                }
                 _ => {
-                    if let Some(statement) = self.parse_instance_variable_declaration()?.value() {
-                        if let StatementType::Declaration(vars) = statement.statement_type {
-                            if vars[0].access.read.is_some() || vars[0].access.write.is_some() {
-                                self.error(
-                                    &"Global variable cannot specify Access Rights".into(),
-                                    statement.range.clone(),
-                                );
-                            }
+                    let (statement, err) = self.parse_instance_variable_declaration();
+                    if err.is_none() {
+                        self.expect_newline().ok();
+                    }
+                    let vars = unwrap_enum!(statement.statement_type, StatementType::Declaration);
+                    if vars[0].access.read.is_some() || vars[0].access.write.is_some() {
+                        self.error(
+                            &"Global variable cannot specify Access Rights".into(),
+                            statement.range.clone(),
+                        );
+                    }
 
-                            for var in vars {
-                                declarations.push(ScopedVariable {
-                                    scope,
-                                    variable: var.variable,
-                                });
-                            }
-                        } else {
-                            unreachable!();
-                        }
+                    for var in vars {
+                        declarations.push(ScopedVariable {
+                            scope,
+                            variable: var.variable,
+                        });
                     }
                 }
             }
         }
 
-        Some(Some(TopLevel {
+        TopLevel {
             top_level_type: TopLevelType::ScopedVariablesDecl(declarations),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_type_variables_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = self.tokens.peek()?.range.start;
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::TYPE))?);
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::VARIABLES))?);
-        self.expect_newline()?.ok();
+    pub fn parse_type_variables_decl(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::TYPE))
+            .unwrap();
+        self.expect(TokenType::Keyword(tokenizer::Keyword::VARIABLES))
+            .unwrap();
+        self.expect_newline().ok();
 
-        let end;
+        let range;
         let mut declarations = Vec::new();
         let mut access = None;
         loop {
-            match self.tokens.peek()?.token_type.clone() {
+            match self.tokens.peek().token_type.clone() {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::VARIABLES) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
+                            self.tokens.next();
+                            self.tokens.next();
+                            range = self.range_from(start);
 
                             let _ = self.expect_newline();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END VARIABLES".into(),
                                 range,
                                 true,
-                            )?
+                            )
                             .ok();
                         }
                     }
                 }
                 TokenType::AccessType(new_access)
-                    if self.tokens.peek_nth(1)?.token_type
+                    if self.tokens.peek_nth(1).token_type
                         == TokenType::Symbol(tokenizer::Symbol::COLON) =>
                 {
-                    let token = self.tokens.next()?;
+                    let token = self.tokens.next();
 
                     if new_access.is_general() {
                         access = Some(new_access);
@@ -916,229 +882,239 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         );
                     }
 
-                    self.tokens.next()?;
-                    self.expect_newline()?.ok();
+                    self.tokens.next();
+                    self.expect_newline().ok();
+                }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END VARIABLES".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    range = self.range_from(start);
+                    break;
                 }
                 _ => {
-                    if let Some(statement) = self.parse_instance_variable_declaration()?.value() {
-                        if let StatementType::Declaration(vars) = statement.statement_type {
-                            for var in vars {
-                                declarations.push(InstanceVariable {
-                                    access: Access {
-                                        read: var.access.read.clone().or(access),
-                                        write: var.access.write.clone().or(access),
-                                    },
-                                    variable: var.variable,
-                                });
-                            }
-                        } else {
-                            unreachable!();
-                        }
+                    let (statement, err) = self.parse_instance_variable_declaration();
+                    if err.is_none() {
+                        self.expect_newline().ok();
+                    }
+                    let vars = unwrap_enum!(statement.statement_type, StatementType::Declaration);
+                    for var in vars {
+                        declarations.push(InstanceVariable {
+                            access: Access {
+                                read: var.access.read.clone().or(access),
+                                write: var.access.write.clone().or(access),
+                            },
+                            variable: var.variable,
+                        });
                     }
                 }
             }
         }
 
-        Some(Some(TopLevel {
+        TopLevel {
             top_level_type: TopLevelType::TypeVariablesDecl(declarations),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_functions_forward_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::FORWARD))?)
-            .range
-            .start;
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::PROTOTYPES))?);
-        self.expect_newline()?.ok();
+    pub fn parse_prototypes(&mut self) -> TopLevel {
+        let first = self.tokens.next();
+        let start = first.range.start;
+        let is_external = match first.token_type {
+            TokenType::Keyword(tokenizer::Keyword::TYPE) => true,
+            TokenType::Keyword(tokenizer::Keyword::FORWARD) => false,
+            _ => unreachable!(),
+        };
+        self.expect(TokenType::Keyword(tokenizer::Keyword::PROTOTYPES))
+            .unwrap();
+        self.expect_newline().ok();
 
+        let range;
         let mut functions = Vec::new();
-        let end;
+        let mut access = None;
         loop {
-            match self.tokens.peek()?.token_type {
+            // TODO: merge this with parse_type_variables_decl
+            match self.tokens.peek().token_type {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
+                            self.tokens.next();
+                            self.tokens.next();
+                            range = self.range_from(start);
 
                             let _ = self.expect_newline();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.peek()?.range;
+                            let range = self.tokens.peek().range;
                             self.fatal::<()>(
                                 &"Dangling END keyword, did you mean END PROTOTYPES".into(),
                                 range,
                                 true,
-                            )?
+                            )
                             .ok();
                         }
                     }
                 }
-                _ => {
-                    if let Some((function, _)) = self.parse_function_header()?.value() {
-                        functions.push(function);
+                TokenType::AccessType(new_access)
+                    if self.tokens.peek_nth(1).token_type
+                        == TokenType::Symbol(tokenizer::Symbol::COLON) =>
+                {
+                    let token = self.tokens.next();
+
+                    if new_access.is_general() {
+                        access = Some(new_access);
+                    } else {
+                        self.error(
+                            &"Access Section must be a General Access Type".into(),
+                            token.range,
+                        );
                     }
+
+                    self.tokens.next();
+                    self.expect_newline().ok();
                 }
-            };
-        }
-
-        Some(Some(TopLevel {
-            top_level_type: TopLevelType::FunctionsForwardDecl(functions),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
-    }
-
-    pub fn parse_external_functions(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::TYPE))?)
-            .range
-            .start;
-        ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::PROTOTYPES))?);
-        self.expect_newline()?.ok();
-
-        let mut functions = Vec::new();
-        let end;
-        loop {
-            match self.tokens.peek()?.token_type {
-                TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
-                        TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => {
-                            self.tokens.next()?;
-                            let close = self.tokens.next()?;
-                            end = close.range.end;
-
-                            let _ = self.expect_newline();
-                            break;
-                        }
-                        _ => {
-                            let range = self.tokens.peek()?.range;
-                            self.fatal::<()>(
-                                &"Dangling END keyword, did you mean END PROTOTYPES".into(),
-                                range,
-                                true,
-                            )?
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END PROTOTYPES".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    range = self.range_from(start);
+                    break;
+                }
+                _ => {
+                    let mut func = self.tokens.peek();
+                    if matches!(func.token_type, TokenType::AccessType(_)) {
+                        func = self.tokens.peek_nth(1);
+                    }
+                    if !matches!(
+                        func.token_type,
+                        TokenType::Keyword(
+                            tokenizer::Keyword::FUNCTION | tokenizer::Keyword::SUBROUTINE
+                        )
+                    ) {
+                        let range = func.range;
+                        self.fatal::<()>(&"Expected FUNCTION or SUBROUTINE".into(), range, true)
                             .ok();
-                        }
+                        continue;
                     }
-                }
-                _ => {
-                    if let Some((function, _)) = self.parse_function_header()?.value() {
-                        functions.push(function);
-                    }
+
+                    let ((mut function, _), _) = self.parse_function_header();
+                    function.access = function.access.or(access);
+                    functions.push(function);
                 }
             };
         }
 
-        Some(Some(TopLevel {
-            top_level_type: TopLevelType::ExternalFunctions(functions),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
+        TopLevel {
+            top_level_type: if is_external {
+                TopLevelType::ExternalFunctions(functions)
+            } else {
+                TopLevelType::FunctionsForwardDecl(functions)
             },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_forward_decl(&mut self) -> EOFOr<Option<TopLevel>> {
-        let start = ret_opt!(self.expect(TokenType::Keyword(tokenizer::Keyword::FORWARD))?)
-            .range
-            .start;
-        self.expect_newline()?.ok();
+    pub fn parse_forward_decl(&mut self) -> TopLevel {
+        let start = self.tokens.peek().range.start;
+        self.expect(TokenType::Keyword(tokenizer::Keyword::FORWARD))
+            .unwrap();
+        self.expect_newline().ok();
 
         let mut types = Vec::new();
         let mut vars = Vec::new();
-        let end;
+        let range;
         loop {
-            match self.tokens.peek()?.token_type.clone() {
+            match self.tokens.peek().token_type.clone() {
                 TokenType::Keyword(tokenizer::Keyword::END) => {
-                    match self.tokens.peek_nth(1)?.token_type {
+                    match self.tokens.peek_nth(1).token_type {
                         TokenType::Keyword(tokenizer::Keyword::FORWARD) => {
-                            self.tokens.next()?;
-                            end = self.tokens.next()?.range.end;
-                            let _ = self.expect_newline()?;
+                            self.tokens.next();
+                            self.tokens.next();
+                            range = self.range_from(start);
+                            let _ = self.expect_newline();
                             break;
                         }
                         _ => {
-                            let range = self.tokens.next()?.range;
+                            let range = self.tokens.next().range;
                             self.error(
                                 &"Dangling END keyword, did you mean END FORWARD".into(),
                                 range,
                             );
-                            self.consume_line()?;
+                            self.consume_line();
                         }
                     }
                 }
+                TokenType::EOF => {
+                    let eof_range = self.tokens.peek().range;
+                    self.fatal::<()>(
+                        &"Unexpected EOF, expected END FORWARD".into(),
+                        eof_range,
+                        true,
+                    )
+                    .ok();
+                    range = self.range_from(start);
+                    break;
+                }
                 mut peeked => {
                     if let TokenType::ScopeModif(_) = peeked {
-                        peeked = self.tokens.peek_nth(1)?.token_type.clone();
+                        peeked = self.tokens.peek_nth(1).token_type.clone();
                     };
 
                     if let TokenType::Keyword(tokenizer::Keyword::TYPE) = peeked {
-                        match self.parse_datatype_decl()? {
-                            Some(TopLevel {
+                        match self.parse_datatype_decl() {
+                            TopLevel {
                                 top_level_type: TopLevelType::DatatypeDecl(datatype),
                                 ..
-                            }) => types.push(datatype),
-                            Some(_) => unreachable!(),
-                            None => {}
+                            } => types.push(datatype),
+                            _ => unreachable!(),
                         };
                     } else {
-                        match self.parse_scoped_variable_decl()? {
-                            Some(TopLevel {
+                        match self.parse_scoped_variable_decl() {
+                            TopLevel {
                                 top_level_type: TopLevelType::ScopedVariableDecl(var),
                                 ..
-                            }) => vars.extend(var),
-                            Some(_) => unreachable!(),
-                            None => {}
+                            } => vars.extend(var),
+                            _ => unreachable!(),
                         }
                     }
                 }
             }
         }
 
-        Some(Some(TopLevel {
+        TopLevel {
             top_level_type: TopLevelType::ForwardDecl(ForwardDecl {
                 variables: vars,
                 classes: types,
             }),
-            range: Range {
-                start,
-                end,
-                file_id: self.file_id(),
-            },
-        }))
+            range,
+        }
     }
 
-    pub fn parse_top_level(&mut self) -> EOFOr<Option<TopLevel>> {
+    pub fn parse_top_level(&mut self) -> Option<TopLevel> {
         // TODO: catch eof and report error
-        match self.tokens.peek()?.token_type {
+        Some(match self.tokens.peek().token_type {
             TokenType::Keyword(tokenizer::Keyword::FORWARD) => {
-                match self.tokens.peek_nth(1)?.token_type {
-                    TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => {
-                        self.parse_functions_forward_decl()
-                    }
+                match self.tokens.peek_nth(1).token_type {
+                    TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => self.parse_prototypes(),
                     TokenType::NEWLINE => self.parse_forward_decl(),
                     _ => {
-                        let range = self.tokens.peek()?.range;
-                        Some(
+                        let range = self.tokens.peek().range;
                         self.fatal(
                             &"Unexpected Token for FORWARD, expected either PROTOTYPE or NEWLINE"
                                 .into(),
                             range,
                             true,
-                        )?
-                        .ok(),
-                    )
+                        )
+                        .ok()?
                     }
                 }
             }
@@ -1149,40 +1125,37 @@ impl<I: Iterator<Item = char>> Parser<I> {
             TokenType::Keyword(tokenizer::Keyword::EVENT) => self.parse_event(),
             TokenType::Keyword(tokenizer::Keyword::ON) => self.parse_on(),
             TokenType::Keyword(tokenizer::Keyword::TYPE) => {
-                match self.tokens.peek_nth(1)?.token_type {
+                match self.tokens.peek_nth(1).token_type {
                     TokenType::Keyword(tokenizer::Keyword::VARIABLES) => {
                         self.parse_type_variables_decl()
                     }
-                    TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => {
-                        self.parse_external_functions()
-                    }
+                    TokenType::Keyword(tokenizer::Keyword::PROTOTYPES) => self.parse_prototypes(),
                     _ => self.parse_datatype_decl(),
                 }
             }
-            TokenType::ScopeModif(_) => match self.tokens.peek_nth(1)?.token_type {
+            TokenType::ScopeModif(_) => match self.tokens.peek_nth(1).token_type {
                 TokenType::Keyword(tokenizer::Keyword::TYPE) => self.parse_datatype_decl(),
                 TokenType::Keyword(tokenizer::Keyword::VARIABLES) => {
                     self.parse_scoped_variables_decl()
                 }
-                TokenType::Keyword(tokenizer::Keyword::FUNCTION) => self.parse_function(),
+                TokenType::Keyword(tokenizer::Keyword::FUNCTION)
+                | TokenType::Keyword(tokenizer::Keyword::SUBROUTINE) => self.parse_function(),
                 _ => self.parse_scoped_variable_decl(),
             },
             TokenType::ID => self.parse_scoped_variable_decl(),
             TokenType::NEWLINE => {
                 self.tokens.next();
-                Some(None)
+                return None;
             }
             token_type => {
-                let range = self.tokens.peek()?.range;
-                return Some(
-                    self.fatal(
-                        &format!("Unexpected Token for Top Level: {}", token_type),
-                        range,
-                        true,
-                    )?
-                    .ok(),
-                );
+                let range = self.tokens.peek().range;
+                self.fatal(
+                    &format!("Unexpected Token for Top Level: {}", token_type),
+                    range,
+                    true,
+                )
+                .ok()?
             }
-        }
+        })
     }
 }

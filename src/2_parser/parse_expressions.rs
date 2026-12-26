@@ -1,240 +1,175 @@
 use super::*;
-use crate::{
-    tokenizer::{self, Token, TokenType},
-    types::*,
-};
+use crate::tokenizer::{self, Token, TokenType};
 
 impl<I: Iterator<Item = char>> Parser<I> {
-    // TODO why is this function included inside parse_type
-    pub fn parse_class_id(&mut self) -> EOFOrParserResult<(Option<Token>, Token)> {
-        let name = self.tokens.next()?;
-        Some(
-            if self
-                .optional(TokenType::Symbol(tokenizer::Symbol::TICK))?
-                .is_some()
-            {
-                match self.expect(TokenType::ID)? {
-                    Ok(class_name) => Ok((Some(name), class_name)),
-                    Err(err) => Err((err, Some((None, name)))),
-                }
-            } else {
-                Ok((None, name))
-            },
-        )
+    pub fn parse_class_id(&mut self) -> (Option<Token>, Token) {
+        let name = self.id_or_invalid();
+        if self
+            .optional(TokenType::Symbol(tokenizer::Symbol::TICK))
+            .is_some()
+        {
+            return (Some(name), self.id_or_invalid());
+        };
+
+        (None, name)
     }
 
-    pub fn parse_type(&mut self) -> EOFOrParserResult<DataType> {
-        let (group, name) = ret_res!(self.parse_class_id()?);
-        if let Some(g) = group {
-            return Some(Ok(DataType::grouped(g, name)));
-        }
+    pub fn parse_type(&mut self) -> DataType {
+        let start = self.tokens.peek().range.start;
+        let (group, name) = self.parse_class_id();
+        let mut curly_number = None;
 
-        if name.content.eq_ignore_ascii_case("decimal")
-            || name.content.eq_ignore_ascii_case("dec")
-            || name.content.eq_ignore_ascii_case("blob")
-        {
-            if self
-                .optional(TokenType::Symbol(tokenizer::Symbol::LCURLY))?
+        if group.is_none()
+            && (name.content.eq_ignore_ascii_case("decimal")
+                || name.content.eq_ignore_ascii_case("dec")
+                || name.content.eq_ignore_ascii_case("blob"))
+            && self
+                .optional(TokenType::Symbol(tokenizer::Symbol::LCURLY))
                 .is_some()
-            {
-                match self.optional(TokenType::Literal(tokenizer::Literal::NUMBER))? {
-                    Some(prec) => {
-                        let end =
-                            match self.optional(TokenType::Symbol(tokenizer::Symbol::RCURLY))? {
-                                Some(rcurly) => rcurly.range.end,
-                                None => {
-                                    let range = self.tokens.peek()?.range;
-                                    self.error(&"Expected '}'".into(), range);
-                                    prec.range.end
-                                }
-                            };
+        {
+            match self.optional(TokenType::Literal(tokenizer::Literal::NUMBER)) {
+                Some(prec) => {
+                    if self
+                        .optional(TokenType::Symbol(tokenizer::Symbol::RCURLY))
+                        .is_none()
+                    {
+                        let range = self.tokens.peek().range;
+                        self.error(&"Expected '}'".into(), range);
+                    }
 
-                        if let Err(err) = prec.content.parse::<usize>() {
-                            self.error(
-                                &format!("Invalid precision, has to be positive integer ({})", err),
-                                prec.range.clone(),
-                            );
-                        } else {
-                            return Some(Ok(DataType::with_curly(name, prec, end)));
-                        }
+                    if let Err(err) = prec.content.parse::<usize>() {
+                        self.error(
+                            &format!("Invalid precision, has to be positive integer ({})", err),
+                            prec.range.clone(),
+                        );
+                    } else {
+                        curly_number = Some(prec);
                     }
-                    None => {
-                        let range = self.tokens.peek()?.range;
-                        self.error(&"Expected a Number Literal".into(), range);
-                    }
+                }
+                None => {
+                    let range = self.tokens.peek().range;
+                    self.error(&"Expected a Number Literal".into(), range);
                 }
             }
         }
 
-        Some(Ok(DataType::simple(name)))
+        DataType {
+            group,
+            name,
+            curly_number,
+            array_bounds: None,
+            range: self.range_from(start),
+        }
     }
 
-    pub fn parse_expression_list(
+    pub fn parse_expression_list(&mut self, is_sql: bool) -> ParseResultOk<Vec<Expression>> {
+        let mut expressions = Vec::new();
+        loop {
+            let (expression, err) = self.parse_expression(is_sql);
+            expressions.push(expression);
+
+            if err.is_some() {
+                return (expressions, err);
+            }
+
+            let Some(_) = self.optional(TokenType::Symbol(tokenizer::Symbol::COMMA)) else {
+                return (expressions, None);
+            };
+        }
+    }
+
+    pub fn parse_expression_list_encapsulated(
         &mut self,
         is_sql: bool,
         starting_token: TokenType,
         ending_token: TokenType,
-    ) -> EOFOrParserResult<(Vec<Expression>, Range)> {
-        let mut range = ret_res!(self.expect(starting_token)?).range;
-
-        let mut expressions = Vec::new();
-        let mut err = None;
-
-        loop {
-            match self.tokens.peek()?.token_type {
-                TokenType::Symbol(tokenizer::Symbol::COMMA) => {
-                    while self.tokens.peek()?.token_type
-                        == TokenType::Symbol(tokenizer::Symbol::COMMA)
-                    {
-                        range.merge(&self.tokens.next()?.range);
-                        expressions.push(Expression {
-                            expression_type: ExpressionType::Error,
-                            range: range.clone(),
-                        })
-                    }
-                }
-                ending if ending == ending_token => {
-                    range.end = self.tokens.next()?.range.end;
-                    break;
-                }
-                _ => {}
-            }
-
-            let expression;
-            (expression, err) = self.parse_expression(is_sql)?.split();
-            if let Some(expression) = expression {
-                range.end = expression.range.end;
-                expressions.push(expression);
-            }
-            if err.is_some() {
-                break;
-            }
-
-            match self.tokens.peek()?.token_type {
-                TokenType::Symbol(tokenizer::Symbol::COMMA) => {
-                    range.end = self.tokens.next()?.range.end;
-                }
-                token_type => {
-                    if token_type != ending_token {
-                        let range = self.tokens.peek()?.range;
-                        err = self
-                            .fatal::<()>(
-                                &format!("Expected either ',' or {:#}", ending_token),
-                                range,
-                                token_type == TokenType::NEWLINE,
-                            )?
-                            .err();
-                        break;
-                    }
-                }
-            }
+    ) -> ParseResultOk<Vec<Expression>> {
+        let err = self.expect(starting_token).err();
+        if err.is_some() || self.optional(ending_token).is_some() {
+            return (Vec::new(), err);
         }
 
-        Some(ParseResult::new((expressions, range), err))
+        let (expressions, mut err) = self.parse_expression_list(is_sql);
+        if err.is_none() && self.optional(ending_token).is_none() {
+            let range = self.tokens.peek().range;
+            err = self
+                .fatal::<()>(
+                    &format!("Expected either ',' or {:#}", ending_token),
+                    range,
+                    true,
+                )
+                .err();
+        }
+        (expressions, err)
     }
 
-    pub fn parse_array_declaration(&mut self) -> EOFOrParserResult<Expression> {
-        let mut err = None;
-        let (expressions, range) = ret_res!(
-            self.parse_expression_list(
-                false,
-                TokenType::Symbol(tokenizer::Symbol::LCURLY),
-                TokenType::Symbol(tokenizer::Symbol::RCURLY),
-            )?,
-            err
+    pub fn parse_array_declaration(&mut self) -> ParseResultOk<Expression> {
+        let start = self.tokens.peek().range.start;
+        let (expressions, err) = self.parse_expression_list_encapsulated(
+            false,
+            TokenType::Symbol(tokenizer::Symbol::LCURLY),
+            TokenType::Symbol(tokenizer::Symbol::RCURLY),
         );
 
-        Some(ParseResult::new(
+        (
             Expression {
                 expression_type: ExpressionType::ArrayLiteral(expressions),
-                range,
+                range: self.range_from(start),
             },
             err,
-        ))
+        )
     }
 
-    pub fn parse_expression(&mut self, is_sql: bool) -> EOFOrParserResult<Expression> {
-        let start = self.tokens.peek()?.range.start;
-        let mut end;
+    pub fn parse_expression(&mut self, is_sql: bool) -> ParseResultOk<Expression> {
+        let start = self.tokens.peek().range.start;
         let mut err = None;
 
-        let expression_type = match self.tokens.peek()?.token_type {
+        let expression_type = match self.tokens.peek().token_type {
             TokenType::Symbol(tokenizer::Symbol::LPAREN) => {
-                self.tokens.next()?;
-                let expression = ret_res!(self.parse_expression(is_sql)?, err);
-                end = expression.range.end;
+                self.tokens.next();
+                let expression;
+                (expression, err) = self.parse_expression(is_sql);
                 if err.is_none() {
-                    match self.expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))? {
-                        Ok(token) => end = token.range.end,
-                        Err(res_err) => err = Some(res_err),
-                    }
+                    err = self
+                        .expect(TokenType::Symbol(tokenizer::Symbol::RPAREN))
+                        .err();
                 }
                 ExpressionType::Parenthesized(Box::new(expression))
             }
             TokenType::Symbol(tokenizer::Symbol::LCURLY) if !is_sql => {
-                let array = ret_res!(self.parse_array_declaration()?, err);
-                end = array.range.end;
+                let array;
+                (array, err) = self.parse_array_declaration();
                 array.expression_type
             }
             TokenType::Keyword(tokenizer::Keyword::NOT) => {
-                self.tokens.next()?;
-                let expression = ret_res!(self.parse_expression(is_sql)?, err);
-                end = expression.range.end;
+                self.tokens.next();
+                let expression;
+                (expression, err) = self.parse_expression(is_sql);
                 ExpressionType::BooleanNot(Box::new(expression))
             }
             TokenType::Operator(
                 operator @ (tokenizer::Operator::PLUS | tokenizer::Operator::MINUS),
             ) => {
-                self.tokens.next()?;
-                let expression = ret_res!(self.parse_expression(is_sql)?, err);
-                end = expression.range.end;
+                self.tokens.next();
+                let expression;
+                (expression, err) = self.parse_expression(is_sql);
                 ExpressionType::UnaryOperation(operator, Box::new(expression))
             }
-            TokenType::Keyword(tokenizer::Keyword::THIS)
-            | TokenType::Keyword(tokenizer::Keyword::SUPER)
-            | TokenType::Keyword(tokenizer::Keyword::PARENT)
-            | TokenType::ID => {
-                let lvalue = ret_res!(self.parse_lvalue(is_sql)?, err);
-                end = lvalue.range.end;
-                ExpressionType::LValue(lvalue)
-            }
             TokenType::Keyword(tokenizer::Keyword::CREATE) if !is_sql => {
-                self.tokens.next()?;
+                self.tokens.next();
 
-                match self.tokens.peek()?.token_type {
+                match self.tokens.peek().token_type {
                     TokenType::Keyword(tokenizer::Keyword::USING) => {
-                        self.tokens.next()?;
-                        let class = ret_res!(self.parse_expression(is_sql)?, err);
-                        end = class.range.end;
+                        self.tokens.next();
+                        let class;
+                        (class, err) = self.parse_expression(is_sql);
                         ExpressionType::CreateUsing(Box::new(class))
                     }
-                    TokenType::ID => {
-                        let class = self.tokens.next()?;
-
-                        end = class.range.end;
-                        let range = class.range.clone();
-                        ExpressionType::Create(DataType {
-                            name: class,
-                            group: None,
-                            array_bounds: None,
-                            curly_number: None,
-                            range: range,
-                        })
-                    }
-                    _ => {
-                        let range = self.tokens.peek()?.range;
-                        return self.fatal_res(
-                            &"Expected 'USING' or a Class Name".into(),
-                            range,
-                            true,
-                            None,
-                        );
-                    }
+                    _ => ExpressionType::Create(DataType::simple(self.id_or_invalid())),
                 }
             }
             TokenType::Literal(literal) => {
-                let token = self.tokens.next()?;
-                end = token.range.end;
+                let token = self.tokens.next();
                 ExpressionType::Literal(Literal {
                     literal_type: literal,
                     content: token.content,
@@ -245,42 +180,38 @@ impl<I: Iterator<Item = char>> Parser<I> {
                 tokenizer::Symbol::RBRACE | tokenizer::Symbol::COMMA | tokenizer::Symbol::DOT,
             )
             | TokenType::IncrDecrOperator(_) => {
-                let range = self.tokens.peek()?.range;
-                self.error(&"Unexpected Token for Expression".into(), range.clone());
-                end = range.end;
+                let range = self.tokens.peek().range;
+                self.error(&"Unexpected Token for Expression".into(), range);
                 ExpressionType::Error
             }
             _ => {
-                let range = self.tokens.peek()?.range;
-                return self.fatal_res(
-                    &"Unexpected Token for Expression".into(),
-                    range,
-                    true,
-                    None,
-                );
+                let lvalue;
+                (lvalue, err) = self.parse_lvalue(is_sql);
+                ExpressionType::LValue(lvalue)
             }
         };
 
         let mut expression = Expression {
             expression_type,
-            range: Range::new(start, end, self.file_id()),
+            range: self.range_from(start),
         };
-        if let Some(err) = err {
-            return Some(Err((err, Some(expression))));
+        if err.is_some() {
+            return (expression, err);
         }
 
-        if let TokenType::IncrDecrOperator(operator) = self.tokens.peek()?.token_type {
-            let token = self.tokens.next()?;
+        if let TokenType::IncrDecrOperator(operator) = self.tokens.peek().token_type {
+            self.tokens.next();
 
             expression = Expression {
-                range: expression.range.clone().merged(&token.range),
+                range: self.range_from(start),
                 expression_type: ExpressionType::IncrementDecrement(Box::new(expression), operator),
             }
         }
 
-        if let TokenType::Operator(operator) = self.tokens.peek()?.token_type {
-            self.tokens.next()?;
-            let right_side = ret_res!(self.parse_expression(is_sql)?, err);
+        if let TokenType::Operator(operator) = self.tokens.peek().token_type {
+            self.tokens.next();
+            let right_side;
+            (right_side, err) = self.parse_expression(is_sql);
 
             fn insert_expression(
                 left: Expression,
@@ -315,17 +246,17 @@ impl<I: Iterator<Item = char>> Parser<I> {
             expression = insert_expression(expression, operator, right_side);
         }
 
-        Some(ParseResult::new(expression, err))
+        (expression, err)
     }
 
-    pub fn parse_lvalue(&mut self, is_sql: bool) -> EOFOrParserResult<LValue> {
-        let colon = if is_sql {
-            self.optional(TokenType::Symbol(tokenizer::Symbol::COLON))?
-        } else {
-            None
-        };
+    pub fn parse_lvalue(&mut self, is_sql: bool) -> ParseResultOk<LValue> {
+        let start = self.tokens.peek().range.start;
+        let colon = is_sql
+            .then(|| self.optional(TokenType::Symbol(tokenizer::Symbol::COLON)))
+            .flatten();
+        let chain_start = self.tokens.peek().range.start;
 
-        let keyword = match self.tokens.peek()?.token_type {
+        let keyword = match self.tokens.peek().token_type {
             TokenType::Keyword(kw @ (tokenizer::Keyword::THIS | tokenizer::Keyword::PARENT)) => {
                 Some(kw)
             }
@@ -336,8 +267,8 @@ impl<I: Iterator<Item = char>> Parser<I> {
         };
 
         let mut previous = match keyword {
-            Some(kw) => Some({
-                let token = self.tokens.next()?;
+            Some(_) => Some({
+                let token = self.tokens.next();
                 LValue {
                     range: token.range.clone(),
                     lvalue_type: LValueType::Variable(VariableAccess {
@@ -349,11 +280,12 @@ impl<I: Iterator<Item = char>> Parser<I> {
             None => None,
         };
 
-        loop {
+        let mut err = None;
+        while err.is_none() {
             match &mut previous {
-                Some(prev) => match self.tokens.peek()?.token_type {
+                Some(prev) => match self.tokens.peek().token_type {
                     TokenType::Symbol(tokenizer::Symbol::COLONCOLON) if !is_sql => {
-                        let colon = self.tokens.next()?;
+                        let colon = self.tokens.next();
 
                         match prev.lvalue_type {
                             LValueType::Variable(VariableAccess {
@@ -376,7 +308,7 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         }
                     }
                     TokenType::Symbol(tokenizer::Symbol::DOT) => {
-                        let dot = self.tokens.next()?;
+                        let dot = self.tokens.next();
 
                         if let LValueType::Variable(access) = &prev.lvalue_type {
                             if let TokenType::Keyword(tokenizer::Keyword::SUPER) =
@@ -390,46 +322,18 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         }
                     }
                     TokenType::Symbol(tokenizer::Symbol::LBRACE) if !is_sql => {
-                        let lbrace = self.tokens.next()?;
-                        let res = match self.parse_expression(is_sql)? {
-                            Ok(exp) => {
-                                match self.expect(TokenType::Symbol(tokenizer::Symbol::RBRACE))? {
-                                    Ok(rbrace) => Ok((rbrace.range.end, exp)),
-                                    Err(err) => Err((err, Some((exp.range.end, exp)))),
-                                }
-                            }
-                            Err((err, exp)) => Err((err, exp.map(|exp| (exp.range.end, exp)))),
-                        };
-                        let expression = match res {
-                            Ok((_, exp)) => exp,
-                            Err((err, res)) => {
-                                let (end, exp) = res.unzip();
-                                let lvalue = LValue {
-                                    range: prev
-                                        .range
-                                        .clone()
-                                        .expanded(&end.unwrap_or(lbrace.range.end)),
-                                    lvalue_type: LValueType::Index(
-                                        Box::new(previous.take().unwrap()),
-                                        Box::new(exp.unwrap_or(Expression {
-                                            expression_type: ExpressionType::Error,
-                                            range: Range::new_point(
-                                                lbrace.range.end,
-                                                self.file_id(),
-                                            ),
-                                        })),
-                                    ),
-                                };
-
-                                return Some(Err((err, Some(lvalue))));
-                            }
-                        };
+                        let expressions;
+                        (expressions, err) = self.parse_expression_list_encapsulated(
+                            is_sql,
+                            TokenType::Symbol(tokenizer::Symbol::LBRACE),
+                            TokenType::Symbol(tokenizer::Symbol::RBRACE),
+                        );
 
                         previous = Some(LValue {
-                            range: prev.range.clone().merged(&expression.range),
+                            range: self.range_from(chain_start),
                             lvalue_type: LValueType::Index(
                                 Box::new(previous.take().unwrap()),
-                                Box::new(expression),
+                                expressions,
                             ),
                         });
 
@@ -442,8 +346,8 @@ impl<I: Iterator<Item = char>> Parser<I> {
             }
 
             match (
-                self.tokens.peek()?.token_type,
-                self.tokens.peek_nth(1)?.token_type,
+                self.tokens.peek().token_type,
+                self.tokens.peek_nth(1).token_type,
             ) {
                 (
                     TokenType::Keyword(tokenizer::Keyword::STATIC)
@@ -462,25 +366,26 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     /* TODO(sql): || colon.is_some()*/
                     {
                         loop {
-                            match self.tokens.peek()?.token_type {
+                            match self.tokens.peek().token_type {
                                 TokenType::Keyword(tokenizer::Keyword::STATIC) => {
-                                    statics.push(self.tokens.next()?)
+                                    statics.push(self.tokens.next())
                                 }
                                 TokenType::Keyword(tokenizer::Keyword::DYNAMIC) => {
-                                    dynamics.push(self.tokens.next()?)
+                                    dynamics.push(self.tokens.next())
                                 }
                                 TokenType::Keyword(tokenizer::Keyword::EVENT) => {
-                                    events.push(self.tokens.next()?)
+                                    events.push(self.tokens.next())
                                 }
                                 TokenType::Keyword(tokenizer::Keyword::POST) => {
-                                    posts.push(self.tokens.next()?)
+                                    posts.push(self.tokens.next())
                                 }
                                 _ => break,
                             }
                         }
                     }
 
-                    let name = self.id_or_invalid(&None, None)?;
+                    let name_start = self.tokens.peek().range.start;
+                    let name = self.id_or_invalid();
 
                     if !dynamics.is_empty() && !statics.is_empty() {
                         self.error(
@@ -526,18 +431,15 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         }
                     }
 
-                    let (res, err) = self
-                        .parse_expression_list(
-                            is_sql,
-                            TokenType::Symbol(tokenizer::Symbol::LPAREN),
-                            TokenType::Symbol(tokenizer::Symbol::RPAREN),
-                        )?
-                        .split();
-                    let (arguments, range) = res
-                        .unwrap_or((Vec::new(), Range::new_point(name.range.end, self.file_id())));
+                    let arguments;
+                    (arguments, err) = self.parse_expression_list_encapsulated(
+                        is_sql,
+                        TokenType::Symbol(tokenizer::Symbol::LPAREN),
+                        TokenType::Symbol(tokenizer::Symbol::RPAREN),
+                    );
 
                     let func = FunctionCall {
-                        range: name.range.clone().merged(&range),
+                        range: self.range_from(name_start),
                         name,
                         arguments,
                         dynamic: dynamics.into_iter().next(),
@@ -545,67 +447,41 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         post: posts.into_iter().next(),
                     };
 
-                    previous = match previous {
-                        Some(prev) => Some(LValue {
-                            range: prev.range.clone().merged(&range),
-                            lvalue_type: LValueType::Method(Box::new(prev), func),
-                        }),
-                        None => Some(LValue {
-                            range: func.range.clone(),
-                            lvalue_type: LValueType::Function(func),
-                        }),
-                    };
-
-                    if let Some(err) = err {
-                        return Some(Err((err, previous)));
-                    }
+                    previous = Some(LValue {
+                        range: self.range_from(chain_start),
+                        lvalue_type: match previous {
+                            Some(prev) => LValueType::Method(Box::new(prev), func),
+                            None => LValueType::Function(func),
+                        },
+                    });
                 }
                 _ => {
                     let var = VariableAccess {
-                        name: self.id_or_invalid(&None, None)?,
+                        name: self.id_or_invalid(),
                         is_write: false,
                     };
 
-                    previous = match previous {
-                        Some(prev) => Some(LValue {
-                            range: prev.range.clone().merged(&var.name.range),
-                            lvalue_type: LValueType::Member(Box::new(prev), var),
-                        }),
-                        None => Some(LValue {
-                            range: var.name.range.clone(),
-                            lvalue_type: LValueType::Variable(var),
-                        }),
-                    };
+                    previous = Some(LValue {
+                        range: self.range_from(chain_start),
+                        lvalue_type: match previous {
+                            Some(prev) => LValueType::Member(Box::new(prev), var),
+                            None => LValueType::Variable(var),
+                        },
+                    });
                 }
             }
         }
 
-        Some(match previous {
-            Some(prev) => Ok(match colon {
+        let prev = previous.unwrap();
+        (
+            match colon {
                 Some(colon) => LValue {
-                    range: colon.range.clone().merged(&prev.range),
+                    range: self.range_from(start),
                     lvalue_type: LValueType::SQLAccess(colon, Box::new(prev)),
                 },
                 None => prev,
-            }),
-            None => {
-                let range = Range::new_point(self.tokens.peek()?.range.start, self.file_id());
-                Err((
-                    ParseError::UnexpectedToken,
-                    Some(LValue {
-                        range: range.clone(),
-                        lvalue_type: LValueType::Variable(VariableAccess {
-                            name: Token {
-                                token_type: TokenType::INVALID,
-                                content: "".into(),
-                                range,
-                                error: None,
-                            },
-                            is_write: false,
-                        }),
-                    }),
-                ))
-            }
-        })
+            },
+            err,
+        )
     }
 }

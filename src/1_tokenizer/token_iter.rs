@@ -11,6 +11,7 @@ where
     I: Iterator<Item = Token>,
 {
     iter: I,
+    file_id: FileID,
     buf: VecDeque<Token>,
     prev: Option<Token>,
     tokenizer_errors: Vec<Diagnostic>,
@@ -22,9 +23,10 @@ where
 }
 
 impl<I: Iterator<Item = Token>> TokenIter<I> {
-    pub fn new(iter: I) -> TokenIter<I> {
+    pub fn new(iter: I, file_id: FileID) -> TokenIter<I> {
         TokenIter {
             iter,
+            file_id,
             buf: VecDeque::new(),
             prev: None,
             tokenizer_errors: Vec::new(),
@@ -51,31 +53,42 @@ impl<I: Iterator<Item = Token>> TokenIter<I> {
         self.tokenizer_errors
     }
 
-    pub fn peek(&mut self) -> Option<Token> {
+    pub fn peek(&mut self) -> Token {
         self.peek_nth(0)
+    }
+
+    fn eof(&self) -> Token {
+        let end = self
+            .buf
+            .back()
+            .or_else(|| self.prev.as_ref())
+            .map_or_default(|prev| prev.range.end);
+        Token::eof(Range::new_point(end, self.file_id.clone()))
     }
 
     fn should_ignore(&self, token: &Token) -> bool {
         token.token_type == TokenType::COMMENT
             || (self.ignore_literal_newlines
                 && token.token_type == TokenType::NEWLINE
-                && token.content == "\n") // TODO: \r\n?
+                && token.content == "\n")
     }
 
-    pub fn peek_nth(&mut self, mut n: usize) -> Option<Token> {
+    pub fn peek_nth(&mut self, mut n: usize) -> Token {
         n += 1;
 
         for item in &self.buf {
             if !self.should_ignore(item) {
                 n -= 1;
                 if n == 0 {
-                    return Some(item.clone());
+                    return item.clone();
                 }
             }
         }
 
         while n > 0 {
-            let item = self.iter.next()?;
+            let Some(item) = self.iter.next() else {
+                return self.eof();
+            };
 
             if !self.should_ignore(&item) {
                 n -= 1;
@@ -84,25 +97,23 @@ impl<I: Iterator<Item = Token>> TokenIter<I> {
             self.buf.push_back(item);
         }
 
-        Some(self.buf.back().unwrap().clone())
+        self.buf.back().unwrap().clone()
     }
-}
 
-impl<I: Iterator<Item = Token>> Iterator for TokenIter<I> {
-    type Item = Token;
+    pub fn next(&mut self) -> Token {
+        let next = loop {
+            let Some(token) = self.buf.pop_front().or_else(|| self.iter.next()) else {
+                return self.eof();
+            };
 
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut next;
-        loop {
-            next = self.buf.pop_front().or_else(|| self.iter.next())?;
-            if !self.should_ignore(&next) {
-                break;
+            if !self.should_ignore(&token) {
+                break token;
             }
 
-            if next.token_type == TokenType::COMMENT {
-                self.comments.push(next);
+            if token.token_type == TokenType::COMMENT {
+                self.comments.push(token);
             }
-        }
+        };
 
         if next.token_type == TokenType::NEWLINE
             && self.prev.as_ref().is_some_and(|prev| {
@@ -120,13 +131,6 @@ impl<I: Iterator<Item = Token>> Iterator for TokenIter<I> {
                 message: err.clone(),
             });
         }
-        Some(next)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let (mut low, mut high) = self.iter.size_hint();
-        low = low.saturating_add(self.buf.len());
-        high = high.and_then(|elt| elt.checked_add(self.buf.len()));
-        (low, high)
+        next
     }
 }

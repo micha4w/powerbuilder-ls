@@ -12,6 +12,7 @@ use crate::{
     unwrap_enum,
 };
 
+#[derive(Debug)]
 pub enum ParseError {
     UnexpectedToken,
 }
@@ -25,111 +26,29 @@ impl From<ParseError> for anyhow::Error {
     }
 }
 
-pub type ParseResult<T> = Result<T, (ParseError, Option<T>)>;
-pub type EOFOr<T> = Option<T>;
-pub type EOFOrParserResult<T> = EOFOr<ParseResult<T>>;
+pub type ParseResultOk<T> = (T, Option<ParseError>);
+pub type ParseResult<T> = Result<ParseResultOk<T>, ParseError>;
 
 pub trait ParseResultT<T> {
-    fn new(t: T, err: Option<ParseError>) -> Self;
-
-    fn value(self) -> Option<T>;
     fn split(self) -> (Option<T>, Option<ParseError>);
+    fn must(self) -> Result<T, ParseError>;
 }
 
 impl<T> ParseResultT<T> for ParseResult<T> {
-    fn new(t: T, err: Option<ParseError>) -> Self {
-        match err {
-            Some(err) => Err((err, Some(t))),
-            None => Ok(t),
-        }
-    }
-
-    fn value(self) -> Option<T> {
-        match self {
-            Ok(t) => Some(t),
-            Err((_, t)) => t,
-        }
-    }
-
     fn split(self) -> (Option<T>, Option<ParseError>) {
         match self {
-            Ok(t) => (Some(t), None),
-            Err((err, t)) => (t, Some(err)),
+            Ok((val, err)) => (Some(val), err),
+            Err(err) => (None, Some(err)),
         }
     }
-}
 
-pub trait IntoParseResult<T> {
-    fn into(self) -> ParseResult<T>;
-}
-
-impl<T> IntoParseResult<T> for ParseResult<T> {
-    fn into(self) -> ParseResult<T> {
-        return self;
-    }
-}
-
-impl<T> IntoParseResult<T> for Result<T, ParseError> {
-    fn into(self) -> ParseResult<T> {
+    fn must(self) -> Result<T, ParseError> {
         match self {
-            Ok(t) => Ok(t),
-            Err(err) => Err((err, None)),
+            Ok((val, None)) => Ok(val),
+            Ok((_, Some(err))) | Err(err) => Err(err),
         }
     }
 }
-
-macro_rules! ret_res {
-    ( $func:expr, $err:expr ) => {
-        match IntoParseResult::into($func) {
-            Ok(ret) => ret,
-            Err((err, Some(ret))) => {
-                $err = Some(err);
-                ret
-            }
-            Err((err, None)) => return Some(Err((err, None))),
-        }
-    };
-    ( $func:expr ) => {
-        match IntoParseResult::into($func) {
-            Ok(ret) => ret,
-            Err((err, _)) => return Some(Err((err, None))),
-        }
-    };
-}
-macro_rules! ret_opt {
-    ( $func:expr, $err:expr ) => {
-        match IntoParseResult::into($func) {
-            Ok(ret) => ret,
-            Err((err, Some(ret))) => {
-                $err = Some(err);
-                ret
-            }
-            Err(_) => return Some(None),
-        }
-    };
-    ( $func:expr ) => {
-        match IntoParseResult::into($func) {
-            Ok(ret) => ret,
-            Err((_, _)) => return Some(None),
-        }
-    };
-}
-
-pub(super) use ret_opt;
-pub(super) use ret_res;
-
-// pub trait KeepEOF<T> {
-//     fn split_eof(self) -> ParseResult<ParseResult<T>>;
-// }
-
-// impl<T> KeepEOF<T> for ParseResult<T> {
-//     fn split_eof(self) -> ParseResult<()> {
-//         match self {
-//             Some(eof @ ParseError::EOF) => Err(eof),
-//             rest => Ok(()),
-//         }
-//     }
-// }
 
 pub type GroupedName = Grouped<Token>;
 
@@ -193,20 +112,6 @@ impl DataType {
     pub fn simple(name: Token) -> DataType {
         DataType::mandatory(name.range.clone(), name)
     }
-    pub fn grouped(group: Token, name: Token) -> DataType {
-        let range = group.range.clone().merged(&name.range);
-        DataType {
-            group: Some(group),
-            ..DataType::mandatory(range, name)
-        }
-    }
-    pub fn with_curly(name: Token, num: Token, end: Position) -> DataType {
-        DataType {
-            curly_number: Some(num),
-            ..DataType::mandatory(name.range.clone().expanded(&end), name)
-        }
-    }
-
     pub fn wrap_variable(&self, variable: &str) -> String {
         let mut base = format!("{} {}", self, variable);
         if let Some(bounds) = &self.array_bounds {
@@ -373,7 +278,9 @@ impl fmt::Display for Function {
         if self.vararg.is_some() {
             write!(f, ", ...")?;
         }
-        write!(f, ")")
+        write!(f, ")")?;
+
+        Ok(())
     }
 }
 
@@ -404,19 +311,16 @@ impl fmt::Display for Event {
                 if let Some(ret) = &returns {
                     write!(f, "type {} ", ret)?;
                 }
-                write!(f, "{} ", self.name.content)?;
-                if !args.is_empty() {
-                    write!(
-                        f,
-                        "({})",
-                        args.iter()
-                            .map(|arg| arg.to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )?;
-                } else {
-                    write!(f, "( )")?;
-                }
+                write!(
+                    f,
+                    "{} ({})",
+                    self.name.content,
+                    args.iter()
+                        .map(|arg| arg.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )?;
+
                 Ok(())
             }
             EventType::System(event) => write!(f, "{} {}", self.name.content, event),
@@ -483,7 +387,7 @@ pub enum LValueType {
 
     Member(Box<LValue>, VariableAccess),
     Method(Box<LValue>, FunctionCall),
-    Index(Box<LValue>, Box<Expression>),
+    Index(Box<LValue>, Vec<Expression>),
     SQLAccess(Token, Box<LValue>),
 }
 
@@ -516,8 +420,17 @@ impl fmt::Display for LValueType {
             LValueType::Member(lvalue, variable_access) => {
                 write!(f, "{}.{}", lvalue.lvalue_type, variable_access.name.content)
             }
-            LValueType::Index(lvalue, expression) => {
-                write!(f, "{}[{}]", lvalue.lvalue_type, expression.expression_type)
+            LValueType::Index(lvalue, expressions) => {
+                write!(
+                    f,
+                    "{}[{}]",
+                    lvalue.lvalue_type,
+                    expressions
+                        .iter()
+                        .map(|expr| expr.expression_type.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
             LValueType::SQLAccess(_, lvalue) => {
                 write!(f, ":{}", lvalue.lvalue_type)

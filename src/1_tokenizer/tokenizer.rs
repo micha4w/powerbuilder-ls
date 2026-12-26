@@ -22,6 +22,7 @@ pub enum TokenType {
     COMMENT,
     NEWLINE,
     INVALID,
+    EOF,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +39,15 @@ impl Token {
         Token {
             token_type: TokenType::ID,
             content: name,
+            range,
+            error: None,
+        }
+    }
+
+    pub(crate) fn eof(range: Range) -> Token {
+        Token {
+            token_type: TokenType::EOF,
+            content: String::new(),
             range,
             error: None,
         }

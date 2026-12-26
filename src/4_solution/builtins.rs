@@ -76,32 +76,15 @@ impl BuiltinsParsed {
     fn parse_type(mut name: String, array_bounds: &Option<String>) -> parser::DataType {
         name += "\n\n";
 
-        let mut parser = Parser::new(name.chars(), BUILTIN_FILE_ID.clone());
-        if let Some(Ok(mut dt) | Err((_, Some(mut dt)))) = parser.parse_type() {
-            if let Some(bounds) = array_bounds {
-                if bounds != "[]" {
-                    panic!("Unexpected array bounds in builtin type: {}", bounds);
-                }
-                dt.array_bounds = Some(Vec::new());
-            };
+        let mut dt = Parser::new(name.chars(), BUILTIN_FILE_ID.clone()).parse_type();
+        if let Some(bounds) = array_bounds {
+            if bounds != "[]" {
+                panic!("Unexpected array bounds in builtin type: {}", bounds);
+            }
+            dt.array_bounds = Some(Vec::new());
+        };
 
-            return dt;
-        }
-
-        let errors = parser.to_diagnostics();
-        if errors.is_empty() {
-            panic!(
-                "Syntax error in builtin type ({}): {}",
-                name,
-                errors
-                    .into_iter()
-                    .map(|err| err.message)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        } else {
-            panic!("Unexpected Error while Parsing DataType")
-        }
+        dt
     }
 
     fn parse_proto_callable(

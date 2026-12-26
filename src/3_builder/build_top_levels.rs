@@ -186,9 +186,7 @@ impl<'pars> Builder {
                             TopLevelType::EventBody(event)
                         }
                         parser::TopLevelType::OnBody(parsed) => {
-                            let mut body = Body::empty();
-                            self.build_statements(&parsed.statements, &mut body);
-
+                            // TODO(on): ...
                             TopLevelType::OnBody(parsed)
                         }
                     },

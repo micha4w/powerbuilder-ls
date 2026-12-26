@@ -781,16 +781,16 @@ macro_rules! check_enum {
 
 #[macro_export]
 macro_rules! unwrap_enum {
-    ($var:expr, $enum:path $(,)?) => {{
-        let Some(inner) = check_enum!($var, $enum) else {
-            unreachable!(
+    ($var:expr, $enum:path $(,)?) => {
+        match check_enum!($var, $enum) {
+            Some(inner) => inner,
+            var @ None => unreachable!(
                 "Expected enum variant to be {}, but was {:?}",
                 stringify!($enum),
-                $var
-            );
-        };
-        inner
-    }};
+                var
+            ),
+        }
+    };
 }
 
 #[allow(dead_code)]

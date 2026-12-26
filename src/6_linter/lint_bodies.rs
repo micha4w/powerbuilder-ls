@@ -106,17 +106,19 @@ impl<'sol> Linter<'sol> {
                     }
                 }
             }
-            parser::LValueType::Index(array, index) => {
+            parser::LValueType::Index(array, indices) => {
                 let array_type = self.lint_lvalue(array, scope);
-                let index_type = self.lint_expression(index, scope);
+                for index in indices {
+                    let index_type = self.lint_expression(index, scope);
 
-                // TODO(arrays): check if the index is within bounds
-                // TODO(arrays): multi dimensional arrays
-                if !index_type.is_numeric() {
-                    self.diagnostic_error(
-                        "Index for subscript operator must be numerical".into(),
-                        index.range.clone(),
-                    );
+                    // TODO(arrays): check if the index is within bounds
+                    // TODO(arrays): multi dimensional arrays
+                    if !index_type.is_numeric() {
+                        self.diagnostic_error(
+                            "Index for subscript operator must be numerical".into(),
+                            index.range.clone(),
+                        );
+                    }
                 }
 
                 match array_type {
