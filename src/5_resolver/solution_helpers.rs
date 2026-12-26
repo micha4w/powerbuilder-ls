@@ -240,19 +240,18 @@ impl<'sol> Solution {
         ev: &builder::EventHeader,
         arguments: &Vec<ResolvedType<'_>>,
     ) -> Found<bool> {
-        let Found::Yes((_, ev_args)) = self.event_types(ev_class, &ev) else {
+        let Found::Yes((_, ev_args, _)) = self.event_types(ev_class, &ev) else {
             return Found::No;
         };
 
-        Found::Yes(ev_args.len() == arguments.len()
-            && ev_args
-                .iter()
-                .zip(arguments)
-                .all(|(self_arg, call_arg)| {
+        Found::Yes(
+            ev_args.len() == arguments.len()
+                && ev_args.iter().zip(arguments).all(|(self_arg, call_arg)| {
                     let res_self_arg =
                         self.to_resolved_type(ev_file, &self_arg.data_type.powerscript_type);
                     self.is_convertible(call_arg, &res_self_arg)
-                }))
+                }),
+        )
     }
 
     pub fn is_function_callable(

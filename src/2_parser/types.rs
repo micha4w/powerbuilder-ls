@@ -237,6 +237,19 @@ pub struct VariableAccess {
 }
 
 #[derive(Debug, Clone)]
+pub enum FunctionType {
+    Normal,
+    RPCFunc {
+        alias: Option<Token>,
+    },
+    Library {
+        system: Option<Token>,
+        library: Token,
+        alias: Option<Token>,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Function {
     pub help: Option<String>,
 
@@ -247,6 +260,7 @@ pub struct Function {
     pub arguments: Vec<Argument>,
     pub vararg: Option<Token>,
     pub throws: Vec<DataType>,
+    pub function_type: FunctionType,
 
     pub range: Range,
 }
@@ -280,13 +294,48 @@ impl fmt::Display for Function {
         }
         write!(f, ")")?;
 
+        if self.throws.len() > 0 {
+            write!(
+                f,
+                " throws {}",
+                self.throws
+                    .iter()
+                    .map(|throw| throw.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
+
+        match &self.function_type {
+            FunctionType::Normal => {}
+            FunctionType::RPCFunc { alias } => {
+                write!(f, " rpcfunc")?;
+                if let Some(alias) = alias {
+                    write!(f, " alias for {}", alias.content)?;
+                }
+            }
+            FunctionType::Library {
+                system,
+                library,
+                alias,
+            } => {
+                if system.is_some() {
+                    write!(f, " system")?;
+                }
+                write!(f, " library {}", library.content)?;
+                if let Some(alias) = alias {
+                    write!(f, " alias for {}", alias.content)?;
+                }
+            }
+        }
+
         Ok(())
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum EventType {
-    User(Option<DataType>, Vec<Argument>),
+    User(Option<DataType>, Vec<Argument>, Vec<DataType>),
     System(String),
     /// No arguments passed, they must be defined somewhere else (class declaration, base class, ...)
     DeclaredElseWhere,
@@ -307,7 +356,7 @@ impl fmt::Display for Event {
         write!(f, "event ")?;
 
         match &self.event_type {
-            EventType::User(returns, args) => {
+            EventType::User(returns, args, throws) => {
                 if let Some(ret) = &returns {
                     write!(f, "type {} ", ret)?;
                 }
@@ -320,6 +369,18 @@ impl fmt::Display for Event {
                         .collect::<Vec<_>>()
                         .join(", ")
                 )?;
+
+                if throws.len() > 0 {
+                    write!(
+                        f,
+                        " throws {}",
+                        throws
+                            .iter()
+                            .map(|throw| throw.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )?;
+                }
 
                 Ok(())
             }

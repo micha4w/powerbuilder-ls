@@ -89,7 +89,7 @@ impl<'sol> Context<'sol> {
                     builder::TopLevelType::EventBody(event) => {
                         if event.parsed.body_range.contains(pos) {
                             match ctx.event_types(&event.header) {
-                                Found::Yes((_, args)) => ctx.load_body(&event.body, args.iter()),
+                                Found::Yes((_, args, _)) => ctx.load_body(&event.body, args.iter()),
                                 Found::No => ctx.load_body(&event.body, iter::empty()),
                             }
                         }
@@ -315,6 +315,7 @@ impl<'sol> Context<'sol> {
     ) -> Found<(
         &'sol Option<builder::DataType<'sol>>,
         &'sol Vec<Arc<builder::Variable<'sol>>>,
+        &'sol Vec<builder::DataType<'sol>>,
     )> {
         self.sol.event_types(self.class, &event)
     }

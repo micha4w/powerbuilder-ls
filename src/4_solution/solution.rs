@@ -628,10 +628,13 @@ impl<'sol> Solution {
     ) -> Found<(
         &'sol Option<builder::DataType<'sol>>,
         &'sol Vec<Arc<builder::Variable<'sol>>>,
+        &'sol Vec<builder::DataType<'sol>>,
     )> {
-        if let Some((ret, args)) = &event.user_types {
-            return Found::Yes((&ret, &args));
+        if let Some((ret, args, throws)) = &event.user_types {
+            return Found::Yes((&ret, &args, &throws));
         }
+
+        static EMPTY: Vec<builder::DataType<'_>> = Vec::new();
 
         match &event.parsed.event_type {
             parser::EventType::User(..) => unreachable!(),
@@ -639,7 +642,9 @@ impl<'sol> Solution {
                 .builtins()
                 .events
                 .get(&pbm.into())
-                .map_or(Found::No, |sys| Found::Yes((&sys.returns, &sys.arguments))),
+                .map_or(Found::No, |sys| {
+                    Found::Yes((&sys.returns, &sys.arguments, &EMPTY))
+                }),
             parser::EventType::DeclaredElseWhere => {
                 let Some(fc) = class_ref else {
                     return Found::No;

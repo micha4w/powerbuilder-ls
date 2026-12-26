@@ -157,6 +157,7 @@ impl BuiltinsParsed {
             }),
             range: Self::empty(),
             throws: Vec::new(),
+            function_type: parser::FunctionType::Normal,
         }
     }
 
@@ -174,7 +175,7 @@ impl BuiltinsParsed {
             },
             range: Self::empty(),
             help: event.help,
-            event_type: parser::EventType::User(parsed_returns, parsed_arguments),
+            event_type: parser::EventType::User(parsed_returns, parsed_arguments, Vec::new()),
         }
     }
 

@@ -849,9 +849,11 @@ impl<'sol> Linter<'sol> {
         &self,
         returns: &Option<builder::DataType>,
         arguments: impl Iterator<Item = &'sol Arc<builder::Variable<'sol>>>,
+        throws: impl Iterator<Item = &'sol builder::DataType<'sol>>,
     ) -> (
         Option<&'sol ResolvedType<'sol>>,
         HashMap<IString, &'sol Arc<builder::Variable<'sol>>>,
+        Vec<&'sol ResolvedType<'sol>>,
     ) {
         let mut args = HashMap::new();
         for arg in arguments {
@@ -868,8 +870,11 @@ impl<'sol> Linter<'sol> {
         }
 
         let return_type = returns.as_ref().map(|r| self.lint_datatype(&r.parsed));
+        let throws_types = throws
+            .map(|throw| self.lint_datatype(&throw.parsed))
+            .collect::<Vec<_>>();
 
-        (return_type, args)
+        (return_type, args, throws_types)
     }
 
     pub(super) fn lint_statements_in_block(
@@ -877,10 +882,12 @@ impl<'sol> Linter<'sol> {
         statements: impl Iterator<Item = &'sol parser::Statement>,
         return_type: Option<&'sol ResolvedType<'sol>>,
         arguments: HashMap<IString, &'sol Arc<builder::Variable<'sol>>>,
+        throws_types: Vec<&'sol ResolvedType<'sol>>,
         body: &builder::Body,
     ) {
         let mut scope = Scope {
             return_type,
+            throws_types,
             context: resolver::Context::new_for_body(self.sol, self.file, self.class),
         };
         scope.context.body = Some(body);

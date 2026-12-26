@@ -368,12 +368,14 @@ impl NodeSearcher for parser::Event {
         nodes.push(Node::EventDeclaration(self));
 
         match &self.event_type {
-            parser::EventType::User(returns, arguments) => {
+            parser::EventType::User(returns, arguments, throws) => {
                 returns.search(pos, nodes)?;
 
                 for arg in arguments {
                     arg.variable.search(pos, nodes)?;
                 }
+
+                throws.search(pos, nodes)?;
             }
             parser::EventType::DeclaredElseWhere => {} // TODO(events): ...
             parser::EventType::System(_) => {}

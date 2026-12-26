@@ -19,6 +19,7 @@ impl<'sol> Linter<'sol> {
         let mut scope = Scope {
             context: resolver::Context::new_for_body(self.sol, self.file, self.class),
             return_type: None,
+            throws_types: Vec::new(),
         };
         if let builder::VariableType::Scoped(_) = &var.variable_type {
             scope.context.class = None;
@@ -325,14 +326,16 @@ impl<'sol> Linter<'sol> {
             builder::TopLevelType::FunctionBody(function) => {
                 self.require_class("Function Body".into(), top_level.range.clone());
 
-                let (res_ret, res_args) = self.lint_arguments_and_returns(
+                let (res_ret, res_args, res_throws) = self.lint_arguments_and_returns(
                     &function.header.returns,
                     function.header.arguments.iter(),
+                    function.header.throws.iter(),
                 );
                 self.lint_statements_in_block(
                     function.parsed.statements.iter(),
                     res_ret,
                     res_args,
+                    res_throws,
                     &function.body,
                 );
 
@@ -371,15 +374,18 @@ impl<'sol> Linter<'sol> {
             builder::TopLevelType::EventBody(event) => {
                 self.require_class("Event Body".into(), top_level.range.clone());
 
-                let (res_ret, res_args) = match self.sol.event_types(self.class, &event.header) {
-                    Found::Yes((ret, args)) => self.lint_arguments_and_returns(&ret, args.iter()),
-                    Found::No => (Some(&ResolvedType::Unknown), HashMap::new()),
+                let (res_ret, res_args, res_throws) = match &event.header.user_types {
+                    Some((ret, args, throws)) => {
+                        self.lint_arguments_and_returns(&ret, args.iter(), throws.iter())
+                    }
+                    None => (Some(&ResolvedType::Unknown), HashMap::new(), Vec::new()),
                 };
 
                 self.lint_statements_in_block(
                     event.parsed.statements.iter(),
                     res_ret,
                     res_args,
+                    res_throws,
                     &event.body,
                 );
 

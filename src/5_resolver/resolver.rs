@@ -50,7 +50,7 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
                 let ret = self
                     .ctx
                     .event_types(&event.header())
-                    .map_or(ResolvedType::Unknown, |(ret, _)| {
+                    .map_or(ResolvedType::Unknown, |(ret, _, _)| {
                         resolve_return_value(self, Some(fc), ret)
                     });
 
@@ -540,6 +540,7 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
         &'a self,
         return_type: Option<&'sol parser::DataType>,
         arguments: impl Iterator<Item = &'sol parser::Variable>,
+        throws: impl Iterator<Item = &'sol parser::DataType>,
         annot: &'a mut AnnotationTree<'sol>,
     ) {
         if let Some(ret) = return_type {
@@ -548,6 +549,9 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
         for arg in arguments {
             let annotation = self.resolve_datatype(&arg.data_type, annot).clone();
             annot.add_child(&arg.access.name.range, annotation);
+        }
+        for throw in throws {
+            self.resolve_datatype(&throw, annot);
         }
     }
 
@@ -582,6 +586,7 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
         self.resolve_callable_header(
             header.returns.as_ref().map(|r| r.parsed),
             header.arguments.iter().map(|arg| arg.parsed()),
+            header.throws.iter().map(|throw| throw.parsed),
             annot,
         );
 
@@ -613,8 +618,13 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
         header: &'sol builder::EventHeader,
         annot: &'a mut AnnotationTree<'sol>,
     ) {
-        if let parser::EventType::User(ret, args) = &header.parsed.event_type {
-            self.resolve_callable_header(ret.as_ref(), args.iter().map(|arg| &arg.variable), annot);
+        if let parser::EventType::User(ret, args, throws) = &header.parsed.event_type {
+            self.resolve_callable_header(
+                ret.as_ref(),
+                args.iter().map(|arg| &arg.variable),
+                throws.iter(),
+                annot,
+            );
         }
 
         // TODO(perf): order is wrong, binary search wont work
@@ -749,7 +759,9 @@ impl<'a, 'sol: 'a> Resolver<'sol> {
                     annotator.resolve_event_header(&event.header, &mut annot);
 
                     match annotator.ctx.event_types(&event.header) {
-                        Found::Yes((_, args)) => annotator.ctx.load_body(&event.body, args.iter()),
+                        Found::Yes((_, args, _)) => {
+                            annotator.ctx.load_body(&event.body, args.iter())
+                        }
                         Found::No => annotator.ctx.load_body(&event.body, iter::empty()),
                     }
                     annotator.resolve_statements(&event.parsed.statements, &mut annot);

@@ -9,6 +9,7 @@ use crate::{
 
 pub struct Scope<'sol> {
     pub return_type: Option<&'sol ResolvedType<'sol>>,
+    pub throws_types: Vec<&'sol ResolvedType<'sol>>,
     // TODO: stuff
     pub context: resolver::Context<'sol>,
 }

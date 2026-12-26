@@ -128,6 +128,8 @@ impl<I: Iterator<Item = char>> Parser<I> {
             TokenType::ID => {
                 let system = self.tokens.next();
 
+                // TODO: also parse throws here?
+
                 if returns.is_some() {
                     self.error(
                         &"Can't specify a return Type when declaring a System Event".into(),
@@ -140,6 +142,12 @@ impl<I: Iterator<Item = char>> Parser<I> {
             TokenType::Symbol(tokenizer::Symbol::LPAREN) => {
                 let list;
                 (list, err) = self.parse_argument_list_declaration().split();
+                let throws = if err.is_none() {
+                    self.parse_throws()
+                } else {
+                    Vec::new()
+                };
+
                 EventType::User(
                     returns,
                     match list {
@@ -155,6 +163,7 @@ impl<I: Iterator<Item = char>> Parser<I> {
                         }
                         None => Vec::new(),
                     },
+                    throws,
                 )
             }
             _ => {
@@ -243,35 +252,83 @@ impl<I: Iterator<Item = char>> Parser<I> {
             Vec::new()
         };
 
-        if err.is_none() {
-            match self.tokens.peek().token_type {
-                TokenType::Keyword(tokenizer::Keyword::RPCFUNC) => {
-                    self.tokens.next();
-                }
-                TokenType::Keyword(tokenizer::Keyword::LIBRARY) => {
-                    self.tokens.next();
-                    err = self
-                        .expect(TokenType::Literal(tokenizer::Literal::STRING))
-                        .err();
+        let system = self.optional(TokenType::Keyword(tokenizer::Keyword::SYSTEM));
+        let mut rpcfunc = None;
+        let mut library = None;
+        let mut alias = None;
+        while err.is_none() {
+            let var = match self.tokens.peek().token_type {
+                TokenType::Keyword(tokenizer::Keyword::RPCFUNC) => &mut rpcfunc,
+                TokenType::Keyword(tokenizer::Keyword::LIBRARY) => &mut library,
+                TokenType::Keyword(tokenizer::Keyword::ALIAS) => &mut alias,
+                _ => break,
+            };
 
-                    if err.is_none()
-                        && self
-                            .optional(TokenType::Keyword(tokenizer::Keyword::ALIAS))
-                            .is_some()
-                    {
-                        err = self
-                            .expect(TokenType::Keyword(tokenizer::Keyword::FOR))
-                            .err();
-                        if err.is_none() {
-                            err = self
-                                .expect(TokenType::Literal(tokenizer::Literal::STRING))
-                                .err();
-                        }
-                    }
+            let keyword = self.tokens.next();
+            let value = match keyword.token_type {
+                TokenType::Keyword(tokenizer::Keyword::LIBRARY) => {
+                    self.expect(TokenType::Literal(tokenizer::Literal::STRING))
                 }
-                _ => {}
+                TokenType::Keyword(tokenizer::Keyword::ALIAS) => self
+                    .expect(TokenType::Keyword(tokenizer::Keyword::FOR))
+                    .and_then(|_| self.expect(TokenType::Literal(tokenizer::Literal::STRING))),
+                _ => Ok(Token::eof(keyword.range.clone())),
+            };
+
+            match value {
+                Ok(_) if var.is_some() => {
+                    self.error(&format!("Duplicate {}", keyword.content), keyword.range);
+                }
+                Ok(token) => *var = Some((keyword, token)),
+                Err(new_err) => err = Some(new_err),
             }
         }
+
+        let function_type = match (rpcfunc, library) {
+            (Some(_), None) => {
+                if let Some(system) = system {
+                    self.error(
+                        &"SYSTEM cannot be used with RPCFUNC".into(),
+                        system.range.clone(),
+                    );
+                }
+                FunctionType::RPCFunc {
+                    alias: alias.map(|(_, alias)| alias),
+                }
+            }
+            (None, Some((_, library))) => {
+                if let Some((alias, _)) = &alias {
+                    if system.is_some() && library.range.start > alias.range.start {
+                        self.error(
+                            &"when using SYSTEM, ALIAS must come after LIBRARY".into(),
+                            alias.range.clone(),
+                        );
+                    }
+                }
+                FunctionType::Library {
+                    system,
+                    library,
+                    alias: alias.map(|(_, alias)| alias),
+                }
+            }
+            (None, None) => {
+                if let Some((alias, _)) = alias {
+                    self.error(&"ALIAS can only be used with LIBRARY".into(), alias.range);
+                }
+                FunctionType::Normal
+            }
+            (Some((rpc, _)), Some((lib, _))) => {
+                self.error(
+                    &"RPCFUNC and LIBRARY cannot be used together".into(),
+                    if rpc.range.end > lib.range.end {
+                        rpc.range
+                    } else {
+                        lib.range
+                    },
+                );
+                FunctionType::Normal
+            }
+        };
 
         let range = self.range_from(start);
         let mut newline = None;
@@ -298,6 +355,7 @@ impl<I: Iterator<Item = char>> Parser<I> {
                     arguments,
                     vararg,
                     throws,
+                    function_type,
 
                     range,
                 },

@@ -310,18 +310,23 @@ impl<'pars> Body<'pars> {
 pub struct EventHeader<'pars> {
     pub parsed: &'pars parser::Event,
 
-    pub user_types: Option<(Option<DataType<'pars>>, Vec<Arc<Variable<'pars>>>)>,
+    pub user_types: Option<(
+        Option<DataType<'pars>>,
+        Vec<Arc<Variable<'pars>>>,
+        Vec<DataType<'pars>>,
+    )>,
 }
 
 impl<'pars> EventHeader<'pars> {
     pub fn new(parsed: &'pars parser::Event) -> EventHeader<'pars> {
         let mut user_types = None;
-        if let parser::EventType::User(ret, args) = &parsed.event_type {
+        if let parser::EventType::User(ret, args, throws) = &parsed.event_type {
             user_types = Some((
                 ret.as_ref().map(DataType::new),
                 args.iter()
                     .map(|arg| Arc::new(Variable::new_argument(arg)))
                     .collect(),
+                throws.iter().map(DataType::new).collect(),
             ))
         };
 

@@ -95,8 +95,8 @@ impl<'pars> Builder {
                                     let event = Arc::new(EventDeclaration {
                                         header: EventHeader::new(e),
                                     });
-                                    if let Some((ret, args)) = &event.header.user_types {
-                                        self.build_callable(ret, args, &Vec::new());
+                                    if let Some((ret, args, throws)) = &event.header.user_types {
+                                        self.build_callable(ret, args, throws);
                                     }
                                     event
                                 })
@@ -179,8 +179,8 @@ impl<'pars> Builder {
                                 parsed,
                             });
 
-                            if let Some((ret, args)) = &event.header.user_types {
-                                self.build_callable(ret, args, &Vec::new());
+                            if let Some((ret, args, throws)) = &event.header.user_types {
+                                self.build_callable(ret, args, throws);
                             }
 
                             TopLevelType::EventBody(event)
