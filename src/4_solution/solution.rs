@@ -375,7 +375,7 @@ impl<'sol> Solution {
     ) -> anyhow::Result<()> {
         debug!(%file_id, "found file with pb extension");
 
-        let file = if let Some(mut old_file) = old_files.remove(&file_id) {
+        let file = if let Some(old_file) = old_files.remove(&file_id) {
             debug!("file already loaded, reusing");
 
             // TODO(proj): currently assuming no change happened except if it was opened in editor (so changes by scripts are ignored), do hashing or timesamping?
@@ -383,11 +383,10 @@ impl<'sol> Solution {
                 let mut meta = old_file.into_owner().meta;
                 changes(&mut meta);
 
-                old_file =
-                    Builder::new().build_file_shallow(ParsedFile::new(meta.file_id, meta.content));
+                Builder::new().build_file_shallow(ParsedFile::new(meta.file_id, meta.content))
+            } else {
+                old_file
             }
-
-            old_file
         } else {
             let parse = ParsedFile::new_from_filesystem(file_id.clone())
                 .with_context(|| format!("Failed to parse file: {}", file_id))?;

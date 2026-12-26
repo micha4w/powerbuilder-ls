@@ -33,5 +33,6 @@
         "PLUSEQ",
         "RCURLY",
         "RPAREN"
-    ]
+    ],
+    "cmake.sourceDirectory": "/home/micha4w/Code/Rust/powerbuilder-ls/tools/pb_extractor"
 }

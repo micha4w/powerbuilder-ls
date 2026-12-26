@@ -216,6 +216,7 @@ impl<'sol> Solution {
                 self.inherits_from(&from, &to).unwrap_or(false)
                     || self.inherits_from(&to, &from).unwrap_or(false)
             }
+            (ResolvedType::Enum(from), ResolvedType::Enum(to)) => ptr::eq(*from, *to),
             (
                 ResolvedType::Base(builder::BaseType::String),
                 ResolvedType::Base(builder::BaseType::Char),
@@ -243,7 +244,7 @@ impl<'sol> Solution {
             return Found::No;
         };
 
-        Found::Yes(ev_args.len() != arguments.len()
+        Found::Yes(ev_args.len() == arguments.len()
             && ev_args
                 .iter()
                 .zip(arguments)
@@ -372,13 +373,13 @@ impl<'sol> Solution {
                 }
 
                 // TODO(groups): correct order?
-                if let Some(within) = class_ref.class.within() {
-                    if let Found::Yes(parent) = self.find_class(class_ref.file, &(&within).into()) {
-                        for ev in Box::new(self.events_in_class(parent, filter.clone())) {
-                            yield ev;
-                        }
-                    }
-                }
+                // if let Some(within) = class_ref.class.within() {
+                //     if let Found::Yes(parent) = self.find_class(class_ref.file, &(&within).into()) {
+                //         for ev in Box::new(self.events_in_class(parent, filter.clone())) {
+                //             yield ev;
+                //         }
+                //     }
+                // }
 
                 if let Some(base) = class_ref.class.base() {
                     if let Found::Yes(base) = self.find_class(class_ref.file, &(&base).into()) {
@@ -452,13 +453,13 @@ impl<'sol> Solution {
                 });
 
                 // TODO(groups): correct order? (parent before base?)
-                if let Some(within) = class_ref.class.within() {
-                    if let Found::Yes(parent) = self.find_class(class_ref.file, &(&within).into()) {
-                        for func in Box::new(self.functions_in_class(parent, filter.clone())) {
-                            yield func;
-                        }
-                    }
-                }
+                // if let Some(within) = class_ref.class.within() {
+                //     if let Found::Yes(parent) = self.find_class(class_ref.file, &(&within).into()) {
+                //         for func in Box::new(self.functions_in_class(parent, filter.clone())) {
+                //             yield func;
+                //         }
+                //     }
+                // }
 
                 if let Some(base) = class_ref.class.base() {
                     if let Found::Yes(base) = self.find_class(class_ref.file, &(&base).into()) {

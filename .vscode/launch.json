@@ -29,6 +29,7 @@
             "program": "${workspaceRoot}/target/debug/powerbuilder-ls",
             "MIMode": "gdb",
             "miDebuggerPath": "rust-gdb",
+            "processId": "${input:get-ls-pid}",
             "setupCommands": [
                 {
                     "description": "Enable pretty-printing for gdb",
@@ -83,6 +84,17 @@
                 "platform connect connect://localhost:12345",
             ],
             "env": { }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "get-ls-pid",
+            "type": "command",
+            "command": "shellCommand.execute",
+            "args": {
+                "command": "pgrep powerbuilder-ls",
+                "useSingleResult": true
+            }
         }
     ]
 }

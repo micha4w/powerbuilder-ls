@@ -50,6 +50,15 @@ impl<'sol> ResolvedType<'sol> {
         }
     }
 
+    pub fn is_chronologic(&self) -> bool {
+        match self {
+            Self::Base(
+                builder::BaseType::Time | builder::BaseType::Date | builder::BaseType::Datetime,
+            ) => true,
+            _ => false,
+        }
+    }
+
     pub fn is_blob(&self) -> bool {
         matches!(self, Self::Base(builder::BaseType::Blob(_)))
     }

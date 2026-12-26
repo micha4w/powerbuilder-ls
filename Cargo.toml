@@ -4,18 +4,16 @@ version = "0.0.0-git"
 edition = "2021"
 
 [features]
-default = [
-    "diagnostics",
-    "goto-definition",
-    "goto-type",
-    "hover",
-    "completion",
-]
+default = ["diagnostics", "goto-definition", "goto-type", "hover", "completion"]
 goto-definition = []
 goto-type = []
 hover = []
 completion = []
 diagnostics = []
+
+[lints.cargo]
+unused_dependencies = "allow"
+
 
 # [lib]
 # proc-macro = true

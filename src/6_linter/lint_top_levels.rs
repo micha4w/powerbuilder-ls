@@ -1,6 +1,5 @@
-use std::{collections::HashMap, iter, ptr, sync::Arc};
+use std::{collections::HashMap, ptr, sync::Arc};
 
-use serde_json::error::Category::Data;
 use tracing::info_span;
 
 use super::linter::{Linter, Scope};
@@ -139,7 +138,7 @@ impl<'sol> Linter<'sol> {
             //         );
             //     };
             // }
-            // if existing.def_decl.get_declaration().is_none() {
+            // if existing.def_decl.declaration.is_none() {
             //     self.diagnostic_warning("Class declaration not found".into(), parsed.range.clone());
             // }
 
@@ -147,13 +146,13 @@ impl<'sol> Linter<'sol> {
                 self.lint_variable_declaration(var);
             }
         } else {
-            // if existing.def_decl.get_declaration().as_ref().unwrap().range != parsed.range {
+            // if existing.def_decl.declaration.as_ref().unwrap().range != parsed.range {
             //     self.diagnostic_error("Class was redeclared".into(), parsed.range.clone());
             //     self.diagnostic_info(
             //         "Class redeclared here".into(),
             //         existing
             //             .def_decl
-            //             .get_declaration()
+            //             .declaration
             //             .as_ref()
             //             .unwrap()
             //             .range
@@ -161,7 +160,7 @@ impl<'sol> Linter<'sol> {
             //     );
             // }
 
-            // if existing.def_decl.get_definition().is_none() {
+            // if existing.def_decl.definition.is_none() {
             //     self.diagnostic_warning("Class definition not found".into(), parsed.range.clone());
             // }
 
@@ -245,7 +244,7 @@ impl<'sol> Linter<'sol> {
                 );
             }
 
-            if let Some(decl) = &existing.get_declaration() {
+            if let Some(decl) = &existing.declaration {
                 if !failed && !ptr::eq(function, &**decl) {
                     failed = true;
                     self.diagnostic_error(
@@ -259,7 +258,7 @@ impl<'sol> Linter<'sol> {
                 }
             }
 
-            if !failed && !is_external && existing.get_definition().is_none() {
+            if !failed && !is_external && existing.definition.is_none() {
                 self.diagnostic_error(
                     "Function is missing a definition".into(),
                     parsed.range.clone(),
@@ -348,7 +347,7 @@ impl<'sol> Linter<'sol> {
                         .find(|func| func.header().types_conflict(&function.header))
                         .unwrap();
 
-                    if let Some(def) = existing.get_definition().as_ref() {
+                    if let Some(def) = existing.definition.as_ref() {
                         if !Arc::ptr_eq(def, function) {
                             self.diagnostic_error(
                                 "Function redefined".into(),
@@ -360,7 +359,7 @@ impl<'sol> Linter<'sol> {
                             );
                         }
                     }
-                    if existing.get_declaration().is_none() {
+                    if existing.declaration.is_none() {
                         self.diagnostic_error(
                             "Function is missing a declaration".into(),
                             function.header.parsed.range.clone(),
@@ -389,7 +388,7 @@ impl<'sol> Linter<'sol> {
                 if let Some(class_ref) = self.class {
                     let existing = class_ref.class.events.get(&event.header.iname()).unwrap();
 
-                    let def = existing.get_definition().as_ref().unwrap();
+                    let def = existing.definition.as_ref().unwrap();
                     if !Arc::ptr_eq(def, event) {
                         self.diagnostic_error(
                             "Event redefined".into(),
@@ -401,7 +400,7 @@ impl<'sol> Linter<'sol> {
                         );
                     }
                     // TODO: events need a declaration?
-                    // if existing.def_decl.get_declaration().is_none() {
+                    // if existing.def_decl.declaration.is_none() {
                     //     self.diagnostic_warning(
                     //         "Event is missing a declaration".into(),
                     //         event.range.clone(),

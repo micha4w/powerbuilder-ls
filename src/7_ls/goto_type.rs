@@ -1,6 +1,6 @@
 use tower_lsp::{jsonrpc, lsp_types};
 
-use crate::{resolver::ResolvedType, solution, types::*};
+use crate::{resolver::ResolvedType, types::*};
 
 use super::{ls::PowerBuilderLS, ls_context::LSContext};
 

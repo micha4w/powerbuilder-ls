@@ -1,12 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
-use serde::de::value;
-
 use super::linter::{Linter, Scope};
 use crate::{
     builder, parser,
     resolver::{self, ResolvedLValue, ResolvedType},
-    solution, tokenizer,
+    tokenizer,
     types::*,
 };
 
@@ -40,7 +38,7 @@ impl<'sol> Linter<'sol> {
             parser::LValueType::Member(lvalue, member) => {
                 let data_type = self.lint_lvalue(lvalue, scope);
                 match (data_type, resolved) {
-                    (ResolvedType::Class(_), Found::Yes(ResolvedLValue::Variable(_, var))) => {
+                    (ResolvedType::Class(_), Found::Yes(ResolvedLValue::Member(_, var))) => {
                         if member.is_write && var.parsed().constant {
                             self.diagnostic_error(
                                 "Cannot write to a constant member".into(),
@@ -77,7 +75,7 @@ impl<'sol> Linter<'sol> {
             }
             parser::LValueType::Method(lvalue, call) => {
                 let data_type = self.lint_lvalue(lvalue, scope);
-                self.lint_expressions(&call.arguments, scope);
+                let arg_types = self.lint_expressions(&call.arguments, scope);
 
                 match data_type {
                     ResolvedType::Class(_) => {
@@ -91,8 +89,10 @@ impl<'sol> Linter<'sol> {
                                     Severity::Error
                                 },
                                 message:
-                                    "Could not find a method that is callable by the Arguments"
-                                        .into(),
+                                    format!(
+                                        "Could not find a method that is callable by the Arguments, want {}",
+                                        arg_types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+                                    ),
                                 range: call.name.range.clone(),
                             });
                         }
@@ -229,10 +229,11 @@ impl<'sol> Linter<'sol> {
                     | tokenizer::Operator::LT
                     | tokenizer::Operator::LTE => {
                         if !((left_type.is_string() && right_type.is_string())
-                            || (left_type.is_numeric() && right_type.is_numeric()))
+                            || (left_type.is_numeric() && right_type.is_numeric())
+                            || (left_type.is_chronologic() && right_type.is_chronologic()))
                         {
                             self.diagnostic_error(
-                                "Invalid types for Operation, expected numeric or string".into(),
+                                "Invalid types for Operation, expected numeric, string or chronologic".into(),
                                 expression.range.clone(),
                             );
                         }

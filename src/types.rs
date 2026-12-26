@@ -446,26 +446,6 @@ impl<Def, Decl> DefinitionDeclaration<Def, Decl> {
 
         None
     }
-
-    pub fn get_definition(&self) -> &Option<Def> {
-        return &self.definition;
-    }
-
-    pub fn get_declaration(&self) -> &Option<Decl> {
-        return &self.declaration;
-    }
-
-    pub fn get_definition_mut(&mut self) -> &mut Option<Def> {
-        return &mut self.definition;
-    }
-
-    pub fn get_declaration_mut(&mut self) -> &mut Option<Decl> {
-        return &mut self.declaration;
-    }
-
-    pub fn split(self) -> (Option<Def>, Option<Decl>) {
-        (self.definition, self.declaration)
-    }
 }
 
 impl<T> DefinitionDeclaration<T, T> {

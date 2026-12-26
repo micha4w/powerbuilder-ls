@@ -1,3 +1,5 @@
+use std::ptr;
+
 use tower_lsp::{jsonrpc, lsp_types};
 
 use crate::{
@@ -40,8 +42,41 @@ impl PowerBuilderLS {
                     }
                 }
             }
-            builder::Node::FunctionDeclaration(func) => range = Some(func.name.range.clone()),
-            builder::Node::EventDeclaration(event) => range = Some(event.name.range.clone()),
+            builder::Node::FunctionDeclaration(func) => {
+                if let Some(solution::ClassRef { class, .. }) = &ctx.class {
+                    if let Some(funcs) = class.functions.get(&(&func.name.content).into()) {
+                        for (_, def_decl) in funcs {
+                            if let (Some(def), Some(decl)) =
+                                (&def_decl.declaration, &def_decl.definition)
+                            {
+                                if ptr::eq(decl.header.parsed, *func) {
+                                    range = Some(def.header.parsed.name.range.clone());
+                                    break;
+                                }
+                                if ptr::eq(def.header.parsed, *func) {
+                                    range = Some(decl.header.parsed.name.range.clone());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            builder::Node::EventDeclaration(event) => {
+                if let Some(solution::ClassRef { class, .. }) = &ctx.class {
+                    if let Some(def_decl) = class.events.get(&(&event.name.content).into()) {
+                        if let (Some(def), Some(decl)) =
+                            (&def_decl.declaration, &def_decl.definition)
+                        {
+                            if ptr::eq(decl.header.parsed, *event) {
+                                range = Some(def.header.parsed.name.range.clone());
+                            } else if ptr::eq(def.header.parsed, *event) {
+                                range = Some(decl.header.parsed.name.range.clone());
+                            }
+                        }
+                    }
+                }
+            }
             builder::Node::LValue(lvalue) => {
                 if let Found::Yes(resolved) = ctx.annotations.lvalue(lvalue) {
                     match resolved {

@@ -9,10 +9,11 @@
 			"command": "env",
 			"args": [
 				"RUST_BACKTRACE=1",
-				"SERVER_PATH=/home/micha4w/Code/Rust/powerbuilder-ls/target/debug/powerbuilder-ls",
+				"SERVER_PATH=${workspaceFolder}/target/debug/powerbuilder-ls",
 				"code",
-				"--extensionDevelopmentPath=/home/micha4w/Code/PB/powerbuilder-vscode",
-				"/home/micha4w/Code/Rust/powerbuilder-ls/res"
+				"--extensionDevelopmentPath=${workspaceFolder}/extensions/vscode",
+				// "/home/micha4w/Code/Rust/powerbuilder-ls/res"
+				"/home/micha4w/Code/PB/lib.pb.base.filesystem-utils"
 			],
 			"problemMatcher": []
 		},

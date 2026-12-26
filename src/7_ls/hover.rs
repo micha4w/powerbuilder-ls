@@ -3,7 +3,6 @@ use tower_lsp::{jsonrpc, lsp_types};
 use crate::{
     builder,
     resolver::{ResolvedLValue, ResolvedType},
-    solution,
     types::*,
 };
 

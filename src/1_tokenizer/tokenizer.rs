@@ -475,7 +475,9 @@ impl<I: Iterator<Item = char>> Iterator for Tokenizer<I> {
             // But if an '(' appears after the keyword, we know its a function, otherwise its a the keyword.
             macro_rules! non_reserved_sql_keyword {
                 () => {
-                    TokenType::Keyword(Keyword::OPEN | Keyword::CLOSE | Keyword::UPDATE | Keyword::DESCRIBE)
+                    TokenType::Keyword(
+                        Keyword::OPEN | Keyword::CLOSE | Keyword::UPDATE | Keyword::DESCRIBE,
+                    )
                 };
             }
 

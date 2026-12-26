@@ -237,7 +237,7 @@ impl<'pars> Builder {
                                         func.header.signature(),
                                         false,
                                     )
-                                    .and_modify(|f| *f.get_declaration_mut() = Some(func.clone()))
+                                    .and_modify(|f| f.declaration = Some(func.clone()))
                                     .or_insert_with(|| {
                                         DefinitionDeclaration::declaration(func.clone())
                                     });
@@ -267,7 +267,7 @@ impl<'pars> Builder {
                                     function.header.signature(),
                                     false,
                                 )
-                                .and_modify(|f| *f.get_definition_mut() = Some(function.clone()))
+                                .and_modify(|f| f.definition = Some(function.clone()))
                                 .or_insert_with(|| {
                                     DefinitionDeclaration::definition(function.clone())
                                 });
@@ -279,7 +279,7 @@ impl<'pars> Builder {
                             class
                                 .events
                                 .entry(event.header.iname())
-                                .and_modify(|e| *e.get_definition_mut() = Some(event.clone()))
+                                .and_modify(|e| e.definition = Some(event.clone()))
                                 .or_insert_with(|| {
                                     DefinitionDeclaration::definition(event.clone())
                                 });
@@ -333,14 +333,14 @@ impl<'pars> Builder {
                             let class = Arc::get_mut(class).unwrap();
                             class
                                 .function_entry(def.header.iname(), def.header.signature(), false)
-                                .and_modify(|f| *f.get_definition_mut() = None)
+                                .and_modify(|f| f.definition = None)
                         });
 
                         let def_inner = Arc::get_mut(def).unwrap();
                         self.build_statements(&def_inner.parsed.statements, &mut def_inner.body);
 
                         entry
-                            .map(|e| e.and_modify(|f| *f.get_definition_mut() = Some(def.clone())));
+                            .map(|e| e.and_modify(|f| f.definition = Some(def.clone())));
                     }
                     TopLevelType::EventBody(def) => {
                         let entry = class_ref.as_mut().map(|class| {
@@ -348,14 +348,14 @@ impl<'pars> Builder {
                             class
                                 .events
                                 .entry(def.header.iname())
-                                .and_modify(|f| *f.get_definition_mut() = None)
+                                .and_modify(|f| f.definition = None)
                         });
 
                         let def_inner = Arc::get_mut(def).unwrap();
                         self.build_statements(&def_inner.parsed.statements, &mut def_inner.body);
 
                         entry
-                            .map(|e| e.and_modify(|f| *f.get_definition_mut() = Some(def.clone())));
+                            .map(|e| e.and_modify(|f| f.definition = Some(def.clone())));
                     }
                     TopLevelType::OnBody(parsed) => {
                         // TODO(on): ...
